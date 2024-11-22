@@ -2,7 +2,11 @@
 
 use alloc::vec::Vec;
 use core::fmt;
+#[cfg(all(target_arch = "x86_64", feature = "hermit-entry"))]
+use core::ptr::addr_of;
 
+#[cfg(all(target_arch = "x86_64", feature = "hermit-entry"))]
+use fdt::Fdt;
 #[cfg(any(
 	feature = "virtio-fs",
 	feature = "virtio-rng",
@@ -17,6 +21,8 @@ use pci_types::{
 	InterruptPin, MAX_BARS, PciAddress, PciHeader, StatusRegister, VendorId,
 };
 
+#[cfg(all(target_arch = "x86_64", feature = "hermit-entry"))]
+use crate::arch::kernel::pci::LegacyPciConfigRegion;
 use crate::arch::kernel::pci::PciConfigRegion;
 #[allow(unused_imports)]
 use crate::drivers::Driver;
@@ -452,6 +458,49 @@ pub(crate) fn get_filesystem_driver() -> Option<&'static InterruptTicketMutex<Vi
 		.get()?
 		.iter()
 		.find_map(|drv| drv.get_filesystem_driver())
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "hermit-entry"))]
+/// Registers the PCI devices listed in the FDT.
+///
+/// Returns `false` if the FDT does not describe a PCI bus.
+pub(crate) fn detect_from_fdt(fdt: &Fdt<'_>) -> bool {
+	let mut buses = fdt
+		.all_nodes()
+		.filter(|node| node.property("device_type").and_then(|prop| prop.as_str()) == Some("pci"))
+		.peekable();
+	if buses.peek().is_none() {
+		return false;
+	}
+
+	info!("Initializing PCI devices from FDT at {:#p}", addr_of!(*fdt));
+	debug!("PCI tree {fdt:?}");
+
+	let pci_config = PciConfigRegion::Pci(LegacyPciConfigRegion::new());
+
+	for dev in buses.flat_map(|bridge| bridge.children()) {
+		let Some(reg) = dev.property("reg") else {
+			warn!("PCI device {} has no reg property", dev.name);
+			continue;
+		};
+		// phys.hi = npt000ss bbbbbbbb dddddfff rrrrrrrr
+		let phys_hi = u32::from_be_bytes(reg.value[0..4].try_into().unwrap());
+		let pci_address = PciAddress::new(
+			0,
+			(phys_hi >> 16) as u8,
+			((phys_hi >> 11) & 0x1f) as u8,
+			((phys_hi >> 8) & 0x7) as u8,
+		);
+		debug!("PCI device {} at {pci_address:?}", dev.name);
+
+		PCI_DEVICES.with(|pci_devices| {
+			pci_devices
+				.unwrap()
+				.push(PciDevice::new(pci_address, pci_config));
+		});
+	}
+
+	true
 }
 
 #[cfg_attr(
