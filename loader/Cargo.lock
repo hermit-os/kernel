@@ -473,6 +473,7 @@ dependencies = [
  "multiboot",
  "naked-function",
  "one-shot-mutex",
+ "pci_types",
  "sbi-rt",
  "take-static",
  "tock-registers",
@@ -795,6 +796,16 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pci_types"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebac2b2ee11791f721a51184b632a916b3044f2ee7b2374e7fdcfdf3eaf29c79"
+dependencies = [
+ "bit_field",
+ "bitflags",
+]
 
 [[package]]
 name = "percent-encoding"
