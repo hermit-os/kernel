@@ -64,7 +64,7 @@ fn determine_rx_buf_size(dev_cfg: &NetDevCfg) -> u32 {
 	if dev_cfg.features.contains(virtio::net::F::MRG_RXBUF)
 		&& let Some(my_mrg_rxbuf_size) = hermit_var!("HERMIT_MRG_RXBUF_SIZE")
 	{
-		let my_mrg_rxbuf_size = u32::from_str(&my_mrg_rxbuf_size).unwrap();
+		let my_mrg_rxbuf_size = u32::from_str(my_mrg_rxbuf_size).unwrap();
 		assert!(
 			my_mrg_rxbuf_size > 0,
 			"VIRTIO does not allow buffer elements of size 0."
