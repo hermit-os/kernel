@@ -1,4 +1,4 @@
-use alloc::borrow::Cow;
+use alloc::string::String;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
@@ -123,7 +123,7 @@ fn no_color() -> bool {
 }
 
 pub unsafe fn init() {
-	let filter = hermit_early_var!("HERMIT_LOG_LEVEL_FILTER").unwrap_or(Cow::Borrowed("info"));
+	let filter = hermit_early_var!("HERMIT_LOG_LEVEL_FILTER").unwrap_or(String::from("info"));
 
 	let mut builder = Builder::new();
 	// The default. It may get overwritten by the parsed filter if it has a global level.

@@ -240,7 +240,7 @@ sysctl -w net.ipv4.ip_forward=1
 
 You need to enable the `tcp` feature of the kernel.
 
-The network configuration can be set via environment variables during compile time.
+The network configuration can be set via environment variables at runtime.
 By default, it is:
 
 ```bash

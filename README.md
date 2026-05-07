@@ -53,7 +53,7 @@ If the variable is not set, cannot be parsed, or it does not provide a global le
   format `hermit::MODULE_NAME::SUBMODULE_NAME`.
 
 ```sh
-$ HERMIT_LOG_LEVEL_FILTER="hermit::drivers::net=debug,smoltcp,error" cargo xtask build --arch x86_64
+$ cargo xtask ci rs --arch x86_64 --package hello_world --features hermit/loader qemu -- -- env=HERMIT_LOG_LEVEL_FILTER="hermit::drivers::net=debug,smoltcp,error"
 ```
 
 ## Running an example

@@ -91,20 +91,11 @@ pub(crate) use dbg;
 
 /// Returns the value of the specified environment variable.
 ///
-/// The value is fetched from the current runtime environment and, if not
-/// present, falls back to the same environment variable set at compile time
-/// (might not be present as well).
+/// The value is fetched from the current runtime environment.
 #[allow(unused_macros)]
 macro_rules! hermit_var {
 	($name:expr) => {
-		match $crate::env::var($name) {
-			::core::option::Option::Some(val) => {
-				::core::option::Option::Some(::alloc::borrow::Cow::from(val))
-			}
-			::core::option::Option::None => {
-				::core::option_env!($name).map(::alloc::borrow::Cow::Borrowed)
-			}
-		}
+		$crate::env::var($name).map(|s| s.as_str())
 	};
 }
 
@@ -113,22 +104,13 @@ pub(crate) use hermit_var;
 
 /// Returns the value of the specified environment variable.
 ///
-/// The value is fetched from the current runtime environment and, if not
-/// present, falls back to the same environment variable set at compile time
-/// (might not be present as well).
+/// The value is fetched from the current runtime environment.
 ///
 /// This additionally handles the case where the kernel command line isn't parsed yet.
 #[allow(unused_macros)]
 macro_rules! hermit_early_var {
 	($name:expr) => {
-		match $crate::env::early_var($name) {
-			::core::option::Option::Some(val) => {
-				::core::option::Option::Some(::alloc::borrow::Cow::from(val))
-			}
-			::core::option::Option::None => {
-				::core::option_env!($name).map(::alloc::borrow::Cow::Borrowed)
-			}
-		}
+		$crate::env::early_var($name)
 	};
 }
 
@@ -141,8 +123,6 @@ pub(crate) use hermit_early_var;
 #[allow(unused_macros)]
 macro_rules! hermit_var_or {
 	($name:expr, $default:expr) => {
-		$crate::macros::hermit_var!($name)
-			.as_deref()
-			.unwrap_or($default)
+		$crate::macros::hermit_var!($name).unwrap_or($default)
 	};
 }
