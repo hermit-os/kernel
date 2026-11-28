@@ -11,7 +11,7 @@ pub(crate) mod vsock;
 use alloc::sync::Arc;
 use alloc::task::Wake;
 use core::pin::pin;
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
@@ -62,7 +62,7 @@ impl WakerRegistration {
 	}
 }
 
-struct TaskNotify {
+pub(crate) struct TaskNotify {
 	/// Futex to wakeup a single task
 	futex: AtomicU32,
 }
@@ -72,6 +72,14 @@ impl TaskNotify {
 		Self {
 			futex: AtomicU32::new(0),
 		}
+	}
+
+	fn reset(&self) {
+		self.futex.store(0, Ordering::Relaxed);
+	}
+
+	fn is_notified(&self) -> bool {
+		self.futex.load(Ordering::Relaxed) != 0
 	}
 
 	pub fn wait(&self, deadline: Option<u64>) {
@@ -148,33 +156,37 @@ where
 			.ok()
 			.and_then(|us| get_timer_ticks().checked_add(us))
 	});
-	let task_notify = Arc::new(TaskNotify::new());
+	let task_notify = core_local::core_scheduler().task_notify();
 	let waker = task_notify.clone().into();
 	let mut cx = Context::from_waker(&waker);
 	let mut future = pin!(future);
 
 	loop {
-		// check future
-		let result = future.as_mut().poll(&mut cx);
-
-		if let Poll::Ready(t) = result {
+		task_notify.reset();
+		if let Poll::Ready(t) = future.as_mut().poll(&mut cx) {
 			return t;
 		}
 
-		if deadline.is_some_and(|deadline| get_timer_ticks() >= deadline) {
-			return Err(Errno::Time);
-		}
+		// Spin until a waker fires before polling the future again.
+		loop {
+			if deadline.is_some_and(|deadline| get_timer_ticks() >= deadline) {
+				return Err(Errno::Time);
+			}
 
-		// run background all tasks, which poll also the network device
-		run();
+			// run background all tasks, which poll also the network device
+			run();
 
-		if backoff.is_completed() {
-			// switch to another task
-			task_notify.wait(deadline);
+			if task_notify.is_notified() {
+				break;
+			}
 
-			// restore default values
-			backoff.reset();
-		} else {
+			if backoff.is_completed() {
+				// switch to another task
+				task_notify.wait(deadline);
+				backoff.reset();
+				break;
+			}
+
 			backoff.snooze();
 		}
 	}
