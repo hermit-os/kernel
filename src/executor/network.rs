@@ -415,7 +415,7 @@ pub(crate) fn init() {
 #[cfg(feature = "tcp")]
 fn tcp_buffer_size() -> usize {
 	static SIZE: hermit_sync::Lazy<usize> = hermit_sync::Lazy::new(|| {
-		let Some(value) = hermit_var!("HERMIT_TCP_BUFFER_SIZE") else {
+		let Some(value) = crate::env::var("HERMIT_TCP_BUFFER_SIZE") else {
 			return DEFAULT_TCP_BUFFER_SIZE;
 		};
 		match value.parse::<usize>() {

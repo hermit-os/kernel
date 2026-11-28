@@ -156,10 +156,21 @@ where
 			.ok()
 			.and_then(|us| get_timer_ticks().checked_add(us))
 	});
+	let mut future = pin!(future);
+
+	// Most futures complete immediately, so they don't need the task's waker.
+	// Unit tests have no scheduler, so `block_on` only works there for futures,
+	// which complete on the first poll.
+	if let Poll::Ready(t) = future
+		.as_mut()
+		.poll(&mut Context::from_waker(Waker::noop()))
+	{
+		return t;
+	}
+
 	let task_notify = core_local::core_scheduler().task_notify();
 	let waker = task_notify.clone().into();
 	let mut cx = Context::from_waker(&waker);
-	let mut future = pin!(future);
 
 	loop {
 		task_notify.reset();

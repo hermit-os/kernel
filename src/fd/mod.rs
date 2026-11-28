@@ -591,18 +591,19 @@ pub(crate) fn truncate(fd: RawFd, length: usize) -> io::Result<()> {
 }
 
 async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {
+	let objects = core_scheduler().get_objects(fds.iter().map(|poll_fd| poll_fd.fd));
+
 	future::poll_fn(|cx| {
 		let mut counter: u64 = 0;
 
-		for poll_fd in &mut *fds {
-			let fd = poll_fd.fd;
+		for (poll_fd, obj) in fds.iter_mut().zip(&objects) {
 			poll_fd.revents = PollEvent::empty();
 			// A negative descriptor is ignored.
-			if fd < 0 {
+			if poll_fd.fd < 0 {
 				continue;
 			}
 			// A descriptor that is not open is reported right away.
-			let Ok(obj) = core_scheduler().get_object(fd) else {
+			let Some(obj) = obj else {
 				counter += 1;
 				poll_fd.revents = PollEvent::POLLNVAL;
 				continue;
