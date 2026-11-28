@@ -19,6 +19,7 @@ ReadWriteable = "ReadWriteable"
 Writeable = "Writeable"
 LSR_THR_EMPTY = "LSR_THR_EMPTY"
 new_with_mem_reserv = "new_with_mem_reserv"
+ands = "ands"
 
 [default.extend-words]
 tolen = "tolen"
