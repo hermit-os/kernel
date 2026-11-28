@@ -29,6 +29,7 @@ use crate::arch::kernel::switch::switch_to_task;
 use crate::arch::kernel::switch::{switch_to_fpu_owner, switch_to_task};
 use crate::arch::kernel::{get_processor_count, interrupts};
 use crate::errno::Errno;
+use crate::executor::TaskNotify;
 use crate::fd::{Fd, RawFd};
 use crate::io;
 use crate::scheduler::task::*;
@@ -490,6 +491,11 @@ impl PerCoreScheduler {
 		&self,
 	) -> Arc<RwSpinLock<HashMap<RawFd, Arc<async_lock::RwLock<Fd>>, RandomState>>> {
 		without_interrupts(|| self.current_task.borrow().object_map.clone())
+	}
+
+	#[inline]
+	pub fn task_notify(&self) -> Arc<TaskNotify> {
+		without_interrupts(|| self.current_task.borrow().notify.clone())
 	}
 
 	/// Map a file descriptor to their IO interface and returns
