@@ -89,6 +89,31 @@ impl TaskStacks {
 		} else {
 			size.align_up(BasePageSize::SIZE as usize)
 		};
+		let total_size = user_stack_size + DEFAULT_STACK_SIZE + KERNEL_STACK_SIZE;
+		let layout = PageLayout::from_size(total_size + 4 * BasePageSize::SIZE as usize).unwrap();
+		let page_range = PageAlloc::allocate(layout).unwrap();
+		let virt_addr = VirtAddr::from(page_range.start());
+		let frame_layout = PageLayout::from_size(total_size).unwrap();
+		let frame_range = FrameAlloc::allocate(frame_layout)
+			.expect("Failed to allocate Physical Memory for TaskStacks");
+		let phys_addr = PhysAddr::from(frame_range.start());
+
+		debug!(
+			"Create stacks at {:#X} with a size of {} KB",
+			virt_addr,
+			total_size >> 10
+		);
+
+		let flags = PageTableEntryFlags::normal();
+
+		// map IST0 into the address space
+		crate::arch::mm::paging::map::<BasePageSize>(
+			virt_addr + BasePageSize::SIZE,
+			//virt_addr,
+			phys_addr,
+			KERNEL_STACK_SIZE / BasePageSize::SIZE as usize,
+			flags,
+		);
 
 		let kernel_stack = allocate_stack(DEFAULT_STACK_SIZE);
 		let user_stack = allocate_stack(user_stack_size);

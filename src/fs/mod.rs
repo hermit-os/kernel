@@ -2,6 +2,8 @@ pub(crate) mod dev_directory;
 pub(crate) mod mem;
 #[cfg(feature = "uhyve")]
 pub(crate) mod uhyve;
+#[cfg(feature = "virtio-blk")]
+pub(crate) mod vfat;
 #[cfg(feature = "virtio-fs")]
 pub(crate) mod virtio_fs;
 
@@ -19,6 +21,8 @@ use hermit_sync::{InterruptSpinMutex, OnceCell};
 use mem::MemDirectory;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
+#[cfg(any(feature = "uhyve", feature = "initramfs"))]
+use crate::env::{self, StartInfo as _};
 use crate::errno::Errno;
 use crate::executor::block_on;
 use crate::fd::{AccessPermission, Fd, ObjectInterface, OpenOption, insert_object, remove_object};
@@ -339,9 +343,32 @@ pub enum SeekWhence {
 
 pub(crate) fn init() {
 	const VERSION: &str = env!("CARGO_PKG_VERSION");
-	const UTC_BUILT_TIME: &str = build_time::build_time_utc!();
+	const BUILT_TIME_UTC: &str = crate::built_info::BUILT_TIME_UTC;
 
 	let root_filesystem = Filesystem::new();
+
+	// Handle optional Initramfs specified in start info modules.
+	#[cfg(feature = "initramfs")]
+	for i in env::start_info().modules() {
+		let i = i.as_slice();
+
+		// Skip the kernel itself, or similar binaries passed as modules
+		if i.starts_with(goblin::elf64::header::ELFMAG) {
+			continue;
+		}
+
+		root_filesystem
+			.root
+			.try_extend_from_image(i)
+			.expect("Unable to parse initramfs");
+	}
+
+	#[cfg(all(feature = "uhyve", not(feature = "initramfs")))]
+	if env::start_info().is_uhyve() && env::start_info().modules().next().is_some() {
+		error!(
+			"Kernel built without Hermit image support, but a Hermit image was supplied: ignoring"
+		);
+	}
 
 	root_filesystem
 		.mkdir("/tmp", AccessPermission::from_bits(0o777).unwrap())
@@ -353,7 +380,7 @@ pub(crate) fn init() {
 	FILESYSTEM.set(root_filesystem).unwrap();
 
 	if let Ok(mut file) = File::create("/proc/version") {
-		if write!(file, "Hermit version {VERSION} # UTC {UTC_BUILT_TIME}").is_err() {
+		if write!(file, "Hermit version {VERSION} # {BUILT_TIME_UTC}").is_err() {
 			error!("Unable to write in /proc/version");
 		}
 	} else {
@@ -365,11 +392,14 @@ pub(crate) fn init() {
 	#[cfg(feature = "virtio-fs")]
 	virtio_fs::init();
 
+	#[cfg(feature = "virtio-blk")]
+	vfat::init();
+
 	#[cfg(feature = "uhyve")]
 	use crate::env::UhyveStartInfo;
 
 	#[cfg(feature = "uhyve")]
-	if crate::env::start_info().is_uhyve() {
+	if env::start_info().is_uhyve() {
 		uhyve::init();
 	}
 
@@ -439,17 +469,20 @@ where
 		return callback(name);
 	}
 
-	let cwd = WORKING_DIRECTORY.lock();
+	let path = {
+		let cwd = WORKING_DIRECTORY.lock();
 
-	let Some(cwd) = cwd.as_ref() else {
-		// Relative path with no CWD, this is weird/impossible
-		return Err(Errno::Badf);
+		let Some(cwd) = cwd.as_ref() else {
+			// Relative path with no CWD, this is weird/impossible
+			return Err(Errno::Badf);
+		};
+
+		let mut path = String::with_capacity(cwd.len() + name.len() + 1);
+		path.push_str(cwd);
+		path.push('/');
+		path.push_str(name);
+		path
 	};
-
-	let mut path = String::with_capacity(cwd.len() + name.len() + 1);
-	path.push_str(cwd);
-	path.push('/');
-	path.push_str(name);
 
 	callback(&path)
 }
@@ -643,4 +676,12 @@ impl Drop for File {
 			error!("File::drop failed: {err}");
 		}
 	}
+}
+
+/// force completion of pending disk writes (flush cache)
+pub(crate) fn sync() -> io::Result<()> {
+	#[cfg(feature = "virtio-blk")]
+	vfat::sync()?;
+
+	Ok(())
 }

@@ -3,18 +3,19 @@
 #[cfg(not(feature = "common-os"))]
 pub(crate) mod tls;
 
-use alloc::collections::{LinkedList, VecDeque};
+use alloc::collections::LinkedList;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::num::NonZeroU64;
 use core::{cmp, fmt};
 
 use ahash::RandomState;
-use crossbeam_utils::CachePadded;
 use hashbrown::HashMap;
 use hermit_sync::{OnceCell, RwSpinLock};
 use memory_addresses::VirtAddr;
+use smallvec::SmallVec;
 
 #[cfg(not(feature = "common-os"))]
 use self::tls::Tls;
@@ -152,92 +153,58 @@ impl PartialEq for TaskHandle {
 
 impl Eq for TaskHandle {}
 
-/// Realize a priority queue for task handles
+/// A priority queue of task handles, e.g. the waiters of a futex, semaphore or mutex.
+///
+/// Usually only a few tasks wait on the same object, so the handles are stored
+/// inline. Waiting therefore does not allocate, which matters because futexes
+/// are created and dropped on every contended `futex_wait`.
 #[derive(Default)]
 pub(crate) struct TaskHandlePriorityQueue {
-	queues: [Option<VecDeque<TaskHandle>>; NO_PRIORITIES],
-	prio_bitmap: CachePadded<u64>,
+	tasks: SmallVec<[TaskHandle; 4]>,
 }
 
 impl TaskHandlePriorityQueue {
 	/// Creates an empty priority queue for tasks
 	pub const fn new() -> Self {
 		Self {
-			queues: [const { None }; NO_PRIORITIES],
-			prio_bitmap: CachePadded::new(0),
+			tasks: SmallVec::new_const(),
 		}
 	}
 
 	/// Checks if the queue is empty.
 	pub fn is_empty(&self) -> bool {
-		self.prio_bitmap.into_inner() == 0
+		self.tasks.is_empty()
 	}
 
 	/// Checks if the given task is in the queue. Returns `true` if the task
 	/// was found.
 	pub fn contains(&self, task: TaskHandle) -> bool {
-		matches!(self.queues[task.priority.into() as usize]
-			.as_ref(), Some(queue) if queue.iter().any(|queued| queued.id == task.id))
+		self.tasks.iter().any(|queued| queued.id == task.id)
 	}
 
 	/// Add a task handle by its priority to the queue
 	pub fn push(&mut self, task: TaskHandle) {
-		let i = task.priority.into() as usize;
-		//assert!(i < NO_PRIORITIES, "Priority {} is too high", i);
-
-		*self.prio_bitmap |= (1 << i) as u64;
-		if let Some(queue) = &mut self.queues[i] {
-			queue.push_back(task);
-		} else {
-			let mut queue = VecDeque::new();
-			queue.push_back(task);
-			self.queues[i] = Some(queue);
-		}
+		self.tasks.push(task);
 	}
 
-	fn pop_from_queue(&mut self, queue_index: usize) -> Option<TaskHandle> {
-		let queue = self.queues[queue_index].as_mut()?;
-
-		let task = queue.pop_front();
-
-		if queue.is_empty() {
-			*self.prio_bitmap &= !(1 << queue_index as u64);
-		}
-
-		task
-	}
-
-	/// Pop the task handle with the highest priority from the queue
+	/// Pop the task handle with the highest priority from the queue.
+	/// Tasks with the same priority are popped in FIFO order.
 	pub fn pop(&mut self) -> Option<TaskHandle> {
-		let i = msb(self.prio_bitmap.into_inner())?;
-
-		self.pop_from_queue(i as usize)
+		let (index, _) = self
+			.tasks
+			.iter()
+			.enumerate()
+			.rev()
+			.max_by_key(|(_, task)| task.priority)?;
+		Some(self.tasks.remove(index))
 	}
 
 	/// Remove a specific task handle from the priority queue. Returns `true` if
 	/// the handle was in the queue.
 	pub fn remove(&mut self, task: TaskHandle) -> bool {
-		let queue_index = task.priority.into() as usize;
-		//assert!(queue_index < NO_PRIORITIES, "Priority {} is too high", queue_index);
-
-		let mut success = false;
-		if let Some(queue) = &mut self.queues[queue_index] {
-			let mut i = 0;
-			while i != queue.len() {
-				if queue[i].id == task.id {
-					queue.remove(i);
-					success = true;
-				} else {
-					i += 1;
-				}
-			}
-
-			if queue.is_empty() {
-				*self.prio_bitmap &= !(1 << queue_index as u64);
-			}
-		}
-
-		success
+		let len = self.tasks.len();
+		self.tasks.retain(|queued| queued.id != task.id);
+		self.tasks.len() != len
 	}
 }
 
@@ -487,15 +454,22 @@ impl BlockedTask {
 	}
 }
 
+/// The blocked tasks of a core.
+///
+/// Tasks with a wakeup time come first, ordered by their wakeup time, followed
+/// by the tasks that wait indefinitely.
+///
+/// This is a `Vec` rather than a `LinkedList`: every blocking operation (e.g. a
+/// contended futex) adds a task and every wakeup removes it again, and a list
+/// node would be allocated and freed on each of them. The vector keeps its
+/// capacity, so blocking does not allocate once the queue has grown.
 pub(crate) struct BlockedTaskQueue {
-	list: LinkedList<BlockedTask>,
+	list: Vec<BlockedTask>,
 }
 
 impl BlockedTaskQueue {
 	pub const fn new() -> Self {
-		Self {
-			list: LinkedList::new(),
-		}
+		Self { list: Vec::new() }
 	}
 
 	fn mark_ready(task: &RefCell<Task>) {
@@ -541,59 +515,45 @@ impl BlockedTaskQueue {
 
 		// Shall the task automatically be woken up after a certain time?
 		if let Some(wt) = wakeup_time {
-			let mut cursor = self.list.cursor_front_mut();
-
-			while let Some(node) = cursor.current() {
-				let node_wakeup_time = node.wakeup_time;
-				if node_wakeup_time.is_none() || wt < node_wakeup_time.unwrap() {
-					cursor.insert_before(new_node);
-
-					create_timer_abs(Source::Scheduler, wt);
-					return;
-				}
-
-				cursor.move_next();
-			}
+			let index = self
+				.list
+				.iter()
+				.position(|node| node.wakeup_time.is_none_or(|node_wt| wt < node_wt))
+				.unwrap_or(self.list.len());
+			self.list.insert(index, new_node);
 
 			create_timer_abs(Source::Scheduler, wt);
+			return;
 		}
 
-		self.list.push_back(new_node);
+		self.list.push(new_node);
 	}
 
 	/// Manually wake up a blocked task.
-	pub fn custom_wakeup(&mut self, task: TaskHandle) -> Rc<RefCell<Task>> {
-		let mut first_task = true;
-		let mut cursor = self.list.cursor_front_mut();
+	///
+	/// Returns `None` if the task is not blocked.
+	pub fn custom_wakeup(&mut self, task: TaskHandle) -> Option<Rc<RefCell<Task>>> {
+		// Find the task in the list of blocked tasks.
+		let index = self
+			.list
+			.iter()
+			.position(|node| node.task.borrow().id == task.get_id())?;
 
-		// Loop through all blocked tasks to find it.
-		while let Some(node) = cursor.current() {
-			if node.task.borrow().id == task.get_id() {
-				// Remove it from the list of blocked tasks.
-				let task_ref = node.task.clone();
-				cursor.remove_current();
+		// Remove it from the list of blocked tasks.
+		let task_ref = self.list.remove(index).task;
 
-				// If this is the first task, adjust the One-Shot Timer to fire at the
-				// next task's wakeup time (if any).
-				if first_task
-					&& let Some(wakeup) = cursor
-						.current()
-						.map_or_else(|| None, |node| node.wakeup_time)
-				{
-					create_timer_abs(Source::Scheduler, wakeup);
-				}
-
-				// Wake it up.
-				Self::mark_ready(&task_ref);
-
-				return task_ref;
-			}
-
-			first_task = false;
-			cursor.move_next();
+		// If this was the first task, adjust the One-Shot Timer to fire at the
+		// next task's wakeup time (if any).
+		if index == 0
+			&& let Some(wakeup) = self.list.first().and_then(|node| node.wakeup_time)
+		{
+			create_timer_abs(Source::Scheduler, wakeup);
 		}
 
-		unreachable!();
+		// Wake it up.
+		Self::mark_ready(&task_ref);
+
+		Some(task_ref)
 	}
 
 	/// Wakes up all tasks whose wakeup time has elapsed.
@@ -607,7 +567,7 @@ impl BlockedTaskQueue {
 		// Get the wakeup time of this task and check if we have reached the first task
 		// that hasn't elapsed yet or waits indefinitely.
 		// This iterator has to be consumed to actually remove the elements.
-		let newly_ready_tasks = self.list.extract_if(|blocked_task| {
+		let newly_ready_tasks = self.list.extract_if(.., |blocked_task| {
 			blocked_task
 				.wakeup_time
 				.is_some_and(|wakeup_time| wakeup_time < time)
@@ -618,7 +578,7 @@ impl BlockedTaskQueue {
 			ready_queue.push(task.task);
 		}
 
-		let new_task_wakeup_time = self.list.front().and_then(|task| task.wakeup_time);
+		let new_task_wakeup_time = self.list.first().and_then(|task| task.wakeup_time);
 
 		if let Some(wakeup) = new_task_wakeup_time {
 			create_timer_abs(Source::Scheduler, wakeup);

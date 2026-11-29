@@ -41,6 +41,7 @@
 //! ```
 
 pub(crate) mod device_alloc;
+mod mapped_page_box;
 mod page_range_alloc;
 mod physicalmem;
 pub mod stack_alloc;
@@ -51,13 +52,14 @@ use core::mem::MaybeUninit;
 
 use align_address::Align;
 use free_list::{PageLayout, PageRange};
-use hermit_sync::RawInterruptTicketMutex;
+use hermit_sync::RawInterruptSpinMutex;
 pub use memory_addresses::{PhysAddr, VirtAddr};
 #[cfg(target_os = "none")]
 use talc::TalcLock;
 #[cfg(target_os = "none")]
 use talc::source::Manual;
 
+pub use self::mapped_page_box::MappedPageBox;
 pub use self::page_range_alloc::{PageRangeAllocator, PageRangeBox};
 pub use self::physicalmem::{FrameAlloc, FrameBox};
 pub use self::virtualmem::{PageAlloc, PageBox};
@@ -69,7 +71,7 @@ use crate::arch::mm::paging::{BasePageSize, LargePageSize, PageSize};
 
 #[cfg(target_os = "none")]
 #[global_allocator]
-pub(crate) static ALLOCATOR: TalcLock<RawInterruptTicketMutex, Manual> = TalcLock::new(Manual);
+pub(crate) static ALLOCATOR: TalcLock<RawInterruptSpinMutex, Manual> = TalcLock::new(Manual);
 
 #[cfg(target_os = "none")]
 pub(crate) fn claim_initial_heap() {
@@ -92,7 +94,7 @@ pub(crate) fn claim_initial_heap() {
 
 #[cfg(target_os = "none")]
 pub(crate) fn init() {
-	use crate::arch::mm::paging;
+	use arch::mm::paging;
 
 	#[cfg(not(target_arch = "riscv64"))]
 	unsafe {
@@ -293,8 +295,8 @@ pub(crate) fn init() {
 }
 
 pub(crate) fn print_information() {
-	info!("{FrameAlloc}");
-	info!("{PageAlloc}");
+	debug!("{FrameAlloc}");
+	debug!("{PageAlloc}");
 }
 
 /// Maps a given physical address and size in virtual space and returns address.
@@ -313,17 +315,12 @@ pub(crate) fn map(
 	let size = size.align_up(BasePageSize::SIZE as usize);
 	let count = size / BasePageSize::SIZE as usize;
 
-	let mut flags = PageTableEntryFlags::empty();
-	flags.normal();
-	if writable {
-		flags.writable();
-	}
-	if no_execution {
-		flags.execute_disable();
-	}
-	if no_cache {
-		flags.device();
-	}
+	let mut flags = if no_cache {
+		PageTableEntryFlags::device()
+	} else {
+		PageTableEntryFlags::normal()
+	};
+	flags.set_writable(writable).set_execute(!no_execution);
 
 	let layout = PageLayout::from_size(size).unwrap();
 	let page_range = PageAlloc::allocate(layout).unwrap();

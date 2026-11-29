@@ -2,11 +2,13 @@ use alloc::boxed::Box;
 #[cfg(feature = "dns")]
 use alloc::vec::Vec;
 use core::future;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use core::task::Poll;
 
 use hermit_sync::InterruptTicketMutex;
 use smoltcp::iface::{PollResult, SocketHandle, SocketSet};
+#[cfg(feature = "tcp")]
+use smoltcp::phy::Device;
 use smoltcp::socket::AnySocket;
 #[cfg(feature = "dhcpv4")]
 use smoltcp::socket::dhcpv4;
@@ -232,6 +234,14 @@ async fn dhcpv4_run() {
 pub(crate) static NETWORK_WAKER: InterruptTicketMutex<WakerRegistration> =
 	InterruptTicketMutex::new(WakerRegistration::new());
 
+/// The core whose executor runs `network_run` (the core that called `init`),
+/// or `u32::MAX` if the network has not been initialized.
+///
+/// Waking the network waker only queues the task on that core's executor. If
+/// the core is halted, a socket operation issued on another core would only be
+/// processed on the next interrupt, so we also send it a wakeup IPI (#2729).
+static NETWORK_CORE: AtomicU32 = AtomicU32::new(u32::MAX);
+
 #[track_caller]
 pub(crate) fn wake_network_waker() {
 	if log_enabled!(log::Level::Trace) {
@@ -245,6 +255,14 @@ pub(crate) fn wake_network_waker() {
 	}
 
 	NETWORK_WAKER.lock().wake();
+
+	#[cfg(feature = "smp")]
+	{
+		let core = NETWORK_CORE.load(Ordering::Relaxed);
+		if core != u32::MAX && core != crate::arch::kernel::core_local::core_id() {
+			crate::arch::kernel::wakeup_core(core);
+		}
+	}
 }
 
 async fn network_run() {
@@ -324,6 +342,10 @@ pub(crate) fn init() {
 	*guard = NetworkInterface::create();
 
 	if let NetworkState::Initialized(_) = &mut *guard {
+		NETWORK_CORE.store(
+			crate::arch::kernel::core_local::core_id(),
+			Ordering::Relaxed,
+		);
 		spawn(network_run());
 		#[cfg(feature = "dhcpv4")]
 		spawn(dhcpv4_run());
@@ -334,7 +356,7 @@ impl<'a> NetworkInterface<'a> {
 	#[cfg(feature = "udp")]
 	pub(crate) fn create_udp_handle(&mut self) -> Result<Handle, ()> {
 		let udp_rx_buffer =
-			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 0x10000]);
+			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 64], vec![0; 0x10000]);
 		let udp_tx_buffer =
 			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 0x10000]);
 		let udp_socket = udp::Socket::new(udp_rx_buffer, udp_tx_buffer);
@@ -345,8 +367,12 @@ impl<'a> NetworkInterface<'a> {
 
 	#[cfg(feature = "tcp")]
 	pub(crate) fn create_tcp_handle(&mut self) -> Result<Handle, ()> {
-		let tcp_rx_buffer = tcp::SocketBuffer::new(vec![0; 0x10000]);
-		let tcp_tx_buffer = tcp::SocketBuffer::new(vec![0; 0x10000]);
+		let buf_size = usize::max(
+			0x10000,
+			4 * self.device.capabilities().max_transmission_unit,
+		);
+		let tcp_rx_buffer = tcp::SocketBuffer::new(vec![0; buf_size]);
+		let tcp_tx_buffer = tcp::SocketBuffer::new(vec![0; buf_size]);
 		let mut tcp_socket = tcp::Socket::new(tcp_rx_buffer, tcp_tx_buffer);
 		tcp_socket.set_nagle_enabled(true);
 		let tcp_handle = self.sockets.add(tcp_socket);

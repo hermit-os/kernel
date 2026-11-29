@@ -5,8 +5,8 @@ use core::fmt;
 
 #[cfg(any(
 	feature = "virtio-fs",
-	feature = "virtio-vsock",
 	feature = "virtio-rng",
+	feature = "virtio-vsock"
 ))]
 use hermit_sync::InterruptTicketMutex;
 use hermit_sync::without_interrupts;
@@ -21,6 +21,8 @@ use crate::arch::kernel::pci::PciConfigRegion;
 #[allow(unused_imports)]
 use crate::drivers::Driver;
 use crate::drivers::InterruptHandlerMap;
+#[cfg(feature = "virtio-blk")]
+use crate::drivers::blk::VirtioBlkDriver;
 #[cfg(feature = "virtio-fs")]
 use crate::drivers::fs::VirtioFsDriver;
 #[cfg(feature = "rtl8139")]
@@ -197,7 +199,7 @@ impl<T: ConfigRegionAccess> PciDevice<T> {
 			1..=4 => {
 				// PCI specification v3: Section 6.2.4 - footnote 43
 				#[cfg(target_arch = "x86_64")]
-				if matches!(line, 16..254) {
+				if matches!(line, 16..=254) {
 					error!("Reserved IRQ number");
 					return None;
 				} else if line == 255 {
@@ -362,6 +364,8 @@ pub(crate) fn print_information() {
 #[allow(clippy::enum_variant_names)]
 #[non_exhaustive]
 pub(crate) enum PciDriver {
+	#[cfg(feature = "virtio-blk")]
+	VirtioBlk(VirtioBlkDriver),
 	#[cfg(feature = "virtio-fs")]
 	VirtioFs(InterruptTicketMutex<VirtioFsDriver>),
 	#[cfg(feature = "virtio-rng")]
@@ -371,6 +375,15 @@ pub(crate) enum PciDriver {
 }
 
 impl PciDriver {
+	#[cfg(feature = "virtio-blk")]
+	fn get_block_driver(&self) -> Option<&VirtioBlkDriver> {
+		#[allow(unreachable_patterns)]
+		match self {
+			Self::VirtioBlk(drv) => Some(drv),
+			_ => None,
+		}
+	}
+
 	#[cfg(feature = "virtio-rng")]
 	fn get_rng_driver(&self) -> Option<&InterruptTicketMutex<VirtioRngDriver>> {
 		#[allow(unreachable_patterns)]
@@ -408,6 +421,14 @@ pub(crate) type NetworkDevice = VirtioNetDriver;
 
 #[cfg(feature = "rtl8139")]
 pub(crate) type NetworkDevice = RTL8139Driver;
+
+#[cfg(feature = "virtio-blk")]
+pub(crate) fn get_block_driver() -> Option<&'static VirtioBlkDriver> {
+	PCI_DRIVERS
+		.get()?
+		.iter()
+		.find_map(|drv| drv.get_block_driver())
+}
 
 #[cfg(feature = "virtio-rng")]
 pub(crate) fn get_rng_driver() -> Option<&'static InterruptTicketMutex<VirtioRngDriver>> {
@@ -457,6 +478,10 @@ pub(crate) fn init(handlers: &mut InterruptHandlerMap) {
 				#[cfg(feature = "virtio-console")]
 				Ok(VirtioDriver::Console(drv)) => {
 					crate::console::switch_to_virtio(*drv);
+				}
+				#[cfg(feature = "virtio-blk")]
+				Ok(VirtioDriver::Blk(drv)) => {
+					register_driver(PciDriver::VirtioBlk(*drv));
 				}
 				#[cfg(feature = "virtio-fs")]
 				Ok(VirtioDriver::Fs(drv)) => {
@@ -558,7 +583,7 @@ pub(crate) mod msix {
 			// of an entry while it is unmasked." (PCIe spec. 6.1.4.2)
 			msix_entry
 				.vector_control()
-				.update(|mut control| *control.set_bit(0, true));
+				.update(|mut control| *BitField::set_bit(&mut control, 0, true));
 
 			// Format described in Intel 64 and IA-32 Architectures Software Developer’s Manual volume 3 section 12.11.2.
 			msix_entry
@@ -569,7 +594,7 @@ pub(crate) mod msix {
 				.update(|mut data| *data.set_bits(0..8, u32::from(vector)));
 			msix_entry
 				.vector_control()
-				.update(|mut control| *control.set_bit(0, false));
+				.update(|mut control| *BitField::set_bit(&mut control, 0, false));
 		}
 	}
 }

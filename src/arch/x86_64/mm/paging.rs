@@ -32,20 +32,18 @@ unsafe impl FrameAllocator<Size4KiB> for FrameAlloc {
 }
 
 pub trait PageTableEntryFlagsExt {
+	/// Cached, writable, non-executable memory.
+	fn normal() -> Self;
+
+	/// Uncached, writable, non-executable memory.
 	#[cfg_attr(not(any(feature = "pci", feature = "vga")), expect(dead_code))]
-	fn device(&mut self) -> &mut Self;
+	fn device() -> Self;
 
-	fn normal(&mut self) -> &mut Self;
+	#[allow(dead_code)]
+	fn set_writable(&mut self, writable: bool) -> &mut Self;
 
-	#[expect(dead_code)]
-	fn read_only(&mut self) -> &mut Self;
-
-	fn writable(&mut self) -> &mut Self;
-
-	fn execute_disable(&mut self) -> &mut Self;
-
-	#[cfg(feature = "common-os")]
-	fn execute_enable(&mut self) -> &mut Self;
+	#[allow(dead_code)]
+	fn set_execute(&mut self, execute: bool) -> &mut Self;
 
 	#[cfg(feature = "common-os")]
 	fn user(&mut self) -> &mut Self;
@@ -56,34 +54,31 @@ pub trait PageTableEntryFlagsExt {
 }
 
 impl PageTableEntryFlagsExt for PageTableEntryFlags {
-	fn device(&mut self) -> &mut Self {
-		self.insert(PageTableEntryFlags::NO_CACHE);
+	fn normal() -> Self {
+		PageTableEntryFlags::WRITABLE | PageTableEntryFlags::NO_EXECUTE
+	}
+
+	fn device() -> Self {
+		PageTableEntryFlags::WRITABLE
+			| PageTableEntryFlags::NO_EXECUTE
+			| PageTableEntryFlags::NO_CACHE
+	}
+
+	fn set_writable(&mut self, writable: bool) -> &mut Self {
+		if writable {
+			self.insert(PageTableEntryFlags::WRITABLE);
+		} else {
+			self.remove(PageTableEntryFlags::WRITABLE);
+		}
 		self
 	}
 
-	fn normal(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::NO_CACHE);
-		self
-	}
-
-	fn read_only(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::WRITABLE);
-		self
-	}
-
-	fn writable(&mut self) -> &mut Self {
-		self.insert(PageTableEntryFlags::WRITABLE);
-		self
-	}
-
-	fn execute_disable(&mut self) -> &mut Self {
-		self.insert(PageTableEntryFlags::NO_EXECUTE);
-		self
-	}
-
-	#[cfg(feature = "common-os")]
-	fn execute_enable(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::NO_EXECUTE);
+	fn set_execute(&mut self, execute: bool) -> &mut Self {
+		if execute {
+			self.remove(PageTableEntryFlags::NO_EXECUTE);
+		} else {
+			self.insert(PageTableEntryFlags::NO_EXECUTE);
+		}
 		self
 	}
 
@@ -227,11 +222,7 @@ where
 	S: PageSize + fmt::Debug,
 	for<'a> OffsetPageTable<'a>: Mapper<S>,
 {
-	let flags = {
-		let mut flags = PageTableEntryFlags::empty();
-		flags.normal().writable().execute_disable();
-		flags
-	};
+	let flags = PageTableEntryFlags::normal();
 
 	let virt_addrs = (0..count).map(|n| virt_addr + n as u64 * S::SIZE);
 
@@ -419,28 +410,25 @@ pub fn create_new_root_page_table() -> usize {
 
 	use x86_64::structures::paging::Size4KiB as BasePageSize;
 
-	use crate::mm::PageBox;
+	use crate::mm::MappedPageBox;
 
 	let layout = PageLayout::from_size(BasePageSize::SIZE as usize).unwrap();
 	let frame_range = FrameAlloc::allocate(layout).unwrap();
 	let physaddr = PhysAddr::from(frame_range.start());
 
-	let layout = PageLayout::from_size(2 * BasePageSize::SIZE as usize).unwrap();
-	let page_range = PageBox::new(layout).unwrap();
-	let virtaddr = VirtAddr::from(page_range.start());
-	let mut flags = PageTableEntryFlags::empty();
-	flags.normal().writable();
+	let flags = PageTableEntryFlags::normal();
 
 	let entry: u64 = unsafe {
 		let (frame, _flags) = Cr3::read();
-		map::<BasePageSize>(virtaddr, frame.start_address().into(), 1, flags);
-		let entry: &u64 = &*virtaddr.as_ptr();
+		let page_range =
+			MappedPageBox::map_phys(frame.start_address().into(), layout, flags).unwrap();
+		let entry: &u64 = &*VirtAddr::from(page_range.pages().start()).as_ptr();
 
 		*entry
 	};
 
-	let slice_addr = virtaddr + BasePageSize::SIZE;
-	map::<BasePageSize>(slice_addr, physaddr, 1, flags);
+	let page_range = unsafe { MappedPageBox::map_phys(physaddr, layout, flags).unwrap() };
+	let slice_addr = VirtAddr::from(page_range.pages().start());
 
 	unsafe {
 		let pml4 = slice::from_raw_parts_mut(slice_addr.as_mut_ptr(), 512);
@@ -455,8 +443,6 @@ pub fn create_new_root_page_table() -> usize {
 		// create self reference
 		pml4[511] = physaddr.as_u64() + 0x3; // PG_PRESENT | PG_RW
 	};
-
-	unmap::<BasePageSize>(virtaddr, 2);
 
 	physaddr.as_usize()
 }

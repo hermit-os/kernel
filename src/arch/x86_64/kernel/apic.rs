@@ -2,11 +2,12 @@ use alloc::vec::Vec;
 #[cfg(feature = "smp")]
 use core::arch::x86_64::_mm_mfence;
 use core::hint::spin_loop;
+use core::ops::Range;
 use core::{cmp, ptr};
 
 use align_address::Align;
 use free_list::PageLayout;
-use hermit_sync::{OnceCell, SpinMutex, without_interrupts};
+use hermit_sync::{InterruptSpinMutex, OnceCell, SpinMutex, without_interrupts};
 use memory_addresses::{AddrRange, PhysAddr, VirtAddr};
 #[cfg(feature = "smp")]
 use x86_64::registers::control::Cr3;
@@ -21,7 +22,7 @@ use crate::arch::mm::paging::{
 	BasePageSize, PageSize, PageTableEntryFlags, PageTableEntryFlagsExt,
 };
 use crate::arch::swapgs;
-use crate::mm::PageBox;
+use crate::mm::{MappedPageBox, PageBox};
 use crate::scheduler::CoreId;
 use crate::{arch, scheduler};
 
@@ -103,6 +104,8 @@ const IOAPIC_REG_VER: u32 = 0x0001;
 /// Redirection table base
 const IOAPIC_REG_TABLE: u32 = 0x0010;
 
+/// The local APIC's interrupts use the vectors from here up.
+const LOCAL_APIC_VECTORS_START: u32 = 112;
 #[cfg(feature = "smp")]
 const TLB_FLUSH_INTERRUPT_NUMBER: u8 = 112;
 #[cfg(feature = "smp")]
@@ -129,11 +132,11 @@ const SMP_BOOT_CODE_OFFSET_PML4: u64 = SMP_BOOT_CODE_OFFSET_CPU_ID + 0x04;
 const X2APIC_ENABLE: u64 = 1 << 10;
 
 static LOCAL_APIC_ADDRESS: OnceCell<VirtAddr> = OnceCell::new();
-static IOAPIC_ADDRESS: OnceCell<VirtAddr> = OnceCell::new();
+static IOAPICS: SpinMutex<Vec<IoApic>> = SpinMutex::new(Vec::new());
 
 /// Stores the Local APIC IDs of all CPUs. The index equals the Core ID.
 /// Both numbers often match, but don't need to (e.g. when a core has been disabled).
-static CPU_LOCAL_APIC_IDS: SpinMutex<Vec<u8>> = SpinMutex::new(Vec::new());
+static CPU_LOCAL_APIC_IDS: InterruptSpinMutex<Vec<u8>> = InterruptSpinMutex::new(Vec::new());
 
 /// After calibration, initialize the APIC Timer with this counter value to let it fire an interrupt
 /// after 1 microsecond.
@@ -244,12 +247,59 @@ pub fn local_apic_id_count() -> u32 {
 	CPU_LOCAL_APIC_IDS.lock().len() as u32
 }
 
-fn init_ioapic_address(phys_addr: PhysAddr) {
+/// An IOAPIC and the global system interrupts (GSIs) on its input pins.
+struct IoApic {
+	addr: VirtAddr,
+	gsis: Range<u32>,
+}
+
+impl IoApic {
+	fn read(&self, reg: u32) -> u32 {
+		unsafe {
+			self.addr.as_mut_ptr::<u32>().write_volatile(reg);
+			(self.addr + 4 * size_of::<u32>())
+				.as_ptr::<u32>()
+				.read_volatile()
+		}
+	}
+
+	fn write(&self, reg: u32, value: u32) {
+		unsafe {
+			self.addr.as_mut_ptr::<u32>().write_volatile(reg);
+			(self.addr + 4 * size_of::<u32>())
+				.as_mut_ptr::<u32>()
+				.write_volatile(value);
+		}
+	}
+
+	fn version(&self) -> u32 {
+		self.read(IOAPIC_REG_VER) & 0xff
+	}
+
+	fn pins(&self) -> u32 {
+		((self.read(IOAPIC_REG_VER) >> 16) & 0xff) + 1
+	}
+
+	fn set_redirection(&self, gsi: u32, lower: u32, upper: u32) {
+		let off = 2 * (gsi - self.gsis.start);
+		self.write(IOAPIC_REG_TABLE + off, lower);
+		self.write(IOAPIC_REG_TABLE + off + 1, upper);
+	}
+}
+
+/// Registers the IOAPIC at `phys_addr`, whose first pin is GSI `gsi_base`, and returns its GSIs.
+fn add_ioapic(phys_addr: PhysAddr, gsi_base: u32) -> Range<u32> {
 	paging::identity_map::<BasePageSize>(phys_addr);
 
-	IOAPIC_ADDRESS
-		.set(VirtAddr::new(phys_addr.as_u64()))
-		.unwrap();
+	let mut ioapic = IoApic {
+		addr: VirtAddr::new(phys_addr.as_u64()),
+		gsis: gsi_base..gsi_base,
+	};
+	ioapic.gsis.end += ioapic.pins();
+
+	let gsis = ioapic.gsis.clone();
+	IOAPICS.lock().push(ioapic);
+	gsis
 }
 
 #[cfg(feature = "acpi")]
@@ -271,7 +321,7 @@ fn detect_from_acpi() -> Result<PhysAddr, ()> {
 			}
 			MadtEntry::IoApic(io_apic_entry) => {
 				let paddr = PhysAddr::new(io_apic_entry.io_apic_address.into());
-				init_ioapic_address(paddr);
+				add_ioapic(paddr, io_apic_entry.global_system_interrupt_base);
 			}
 			_ => (),
 		}
@@ -287,8 +337,7 @@ fn search_mp_floating(memory_range: AddrRange<PhysAddr>) -> Result<&'static Apic
 	let virtual_address = VirtAddr::from(page_range.start());
 
 	for current_address in memory_range.iter().step_by(BasePageSize::SIZE as usize) {
-		let mut flags = PageTableEntryFlags::empty();
-		flags.normal().writable();
+		let flags = PageTableEntryFlags::normal();
 		paging::map::<BasePageSize>(
 			virtual_address,
 			current_address.align_down(BasePageSize::SIZE),
@@ -338,18 +387,12 @@ fn detect_from_mp() -> Result<PhysAddr, ()> {
 		info!("Virtual-Wire mode implemented");
 	}
 
+	let flags = PageTableEntryFlags::normal();
 	let layout = PageLayout::from_size(BasePageSize::SIZE as usize).unwrap();
-	let page_range = PageBox::new(layout).unwrap();
-	let virtual_address = VirtAddr::from(page_range.start());
-
-	let mut flags = PageTableEntryFlags::empty();
-	flags.normal().writable();
-	paging::map::<BasePageSize>(
-		virtual_address,
-		PhysAddr::from((mp_float.mp_config as usize).align_down(BasePageSize::SIZE as usize)),
-		1,
-		flags,
-	);
+	let phys_addr =
+		PhysAddr::from((mp_float.mp_config as usize).align_down(BasePageSize::SIZE as usize));
+	let page_range = unsafe { MappedPageBox::map_phys(phys_addr, layout, flags).unwrap() };
+	let virtual_address = VirtAddr::from(page_range.pages().start());
 
 	let mut addr: usize =
 		(virtual_address | (u64::from(mp_float.mp_config) & (BasePageSize::SIZE - 1))) as usize;
@@ -363,8 +406,10 @@ fn detect_from_mp() -> Result<PhysAddr, ()> {
 		warn!("No MP table entries, guessing IOAPIC...");
 		let default_address = PhysAddr::new(0xfec0_0000);
 
-		init_ioapic_address(default_address);
+		add_ioapic(default_address, 0);
 	} else {
+		// MP tables don't number interrupts; IOAPICs take consecutive GSIs, as in Linux.
+		let mut gsi_base = 0;
 		// entries starts directly after the config table
 		addr += size_of::<ApicConfigTable>();
 		for _i in 0..mp_config.entry_count {
@@ -382,9 +427,7 @@ fn detect_from_mp() -> Result<PhysAddr, ()> {
 				2 => {
 					let io_entry: &ApicIoEntry = unsafe { &*(ptr::with_exposed_provenance(addr)) };
 					let ioapic = PhysAddr::new(io_entry.addr.into());
-					info!("IOAPIC found at {ioapic:p}");
-
-					init_ioapic_address(ioapic);
+					gsi_base = add_ioapic(ioapic, gsi_base).end;
 
 					addr += size_of::<ApicIoEntry>();
 				}
@@ -403,7 +446,7 @@ fn default_apic() -> PhysAddr {
 	let default_local = PhysAddr::new(0xfee0_0000);
 	let default_ioapic = PhysAddr::new(0xfec0_0000);
 	warn!("Using default APIC addresses: local: {default_local:p}, I/O: {default_ioapic:p}");
-	init_ioapic_address(default_ioapic);
+	add_ioapic(default_ioapic, 0);
 	default_local
 }
 
@@ -484,31 +527,37 @@ pub fn init() {
 }
 
 fn init_ioapic() {
-	let max_entry = ioapic_max_redirection_entry() + 1;
-	info!("IOAPIC v{} has {} entries", ioapic_version(), max_entry);
+	let ioapics = IOAPICS.lock();
+	for ioapic in ioapics.iter() {
+		info!(
+			"IOAPIC v{} at {:p} handles GSIs {:?}",
+			ioapic.version(),
+			ioapic.addr,
+			ioapic.gsis
+		);
 
-	// now lets turn everything else on
-	for i in 0..max_entry {
-		// Turn off the Programmable Interrupt Timer Interrupt (IRQ 0) and
-		// the Real Time Clock (IRQ 2).
-		let enabled = !matches!(i, 0 | 2);
-		ioapic_set_interrupt(i, 0, enabled);
+		for gsi in ioapic.gsis.clone() {
+			// Turn off the Programmable Interrupt Timer Interrupt (IRQ 0),
+			// the Real Time Clock (IRQ 2), and GSIs without a free vector.
+			let vector = 0x20 + gsi;
+			let mut lower = vector & 0xff;
+			if matches!(gsi, 0 | 2) || vector >= LOCAL_APIC_VECTORS_START {
+				debug!("Disabling irq {gsi}");
+				lower |= 1 << 16;
+			}
+			ioapic.set_redirection(gsi, lower, 0);
+		}
 	}
 }
 
-fn ioapic_set_interrupt(irq: u8, apicid: u8, enabled: bool) {
-	assert!(irq <= 24);
-
-	let off = u32::from(irq * 2);
-	let ioredirect_upper = u32::from(apicid) << 24;
-	let mut ioredirect_lower = u32::from(0x20 + irq);
-	if !enabled {
-		debug!("Disabling irq {irq}");
-		ioredirect_lower |= 1 << 16;
+/// Programs the redirection entry of `gsi`, on whichever IOAPIC handles it.
+#[cfg(feature = "pci")]
+fn ioapic_set_redirection(gsi: u32, lower: u32, upper: u32) {
+	let ioapics = IOAPICS.lock();
+	match ioapics.iter().find(|ioapic| ioapic.gsis.contains(&gsi)) {
+		Some(ioapic) => ioapic.set_redirection(gsi, lower, upper),
+		None => warn!("No IOAPIC handles GSI {gsi}"),
 	}
-
-	ioapic_write(IOAPIC_REG_TABLE + off, ioredirect_lower);
-	ioapic_write(IOAPIC_REG_TABLE + off + 1, ioredirect_upper);
 }
 
 /// Reconfigures an interrupt line for a legacy PCI interrupt.
@@ -518,17 +567,13 @@ fn ioapic_set_interrupt(irq: u8, apicid: u8, enabled: bool) {
 /// and active low instead.
 #[cfg(feature = "pci")]
 pub(crate) fn ioapic_set_pci_interrupt(irq: u8, apicid: u8) {
-	assert!(irq <= 24);
-
-	let off = u32::from(irq * 2);
 	let ioredirect_upper = u32::from(apicid) << 24;
 	// Vector, active low (bit 13) and level triggered (bit 15).
 	let ioredirect_lower = u32::from(0x20 + irq) | (1 << 13) | (1 << 15);
 
 	debug!("Configuring irq {irq} as level triggered, active low");
 
-	ioapic_write(IOAPIC_REG_TABLE + off, ioredirect_lower);
-	ioapic_write(IOAPIC_REG_TABLE + off + 1, ioredirect_upper);
+	ioapic_set_redirection(irq.into(), ioredirect_lower, ioredirect_upper);
 }
 
 pub fn init_local_apic() {
@@ -683,12 +728,9 @@ pub fn boot_application_processors() {
 	let phys_addr = paging::virtual_to_physical(SMP_BOOT_CODE_ADDRESS);
 	let expected_phys_addr = PhysAddr::new(SMP_BOOT_CODE_ADDRESS.as_u64());
 	if phys_addr != Some(expected_phys_addr) {
-		paging::map::<BasePageSize>(
-			SMP_BOOT_CODE_ADDRESS,
-			expected_phys_addr,
-			1,
-			PageTableEntryFlags::WRITABLE,
-		);
+		let mut flags = PageTableEntryFlags::normal();
+		flags.set_execute(true);
+		paging::map::<BasePageSize>(SMP_BOOT_CODE_ADDRESS, expected_phys_addr, 1, flags);
 	}
 
 	unsafe {
@@ -781,20 +823,18 @@ pub fn ipi_tlb_flush() {
 		}
 
 		// Send an IPI with our TLB Flush interrupt number to all other CPUs.
-		without_interrupts(|| {
-			for (core_id_to_interrupt, &apic_id) in apic_ids.iter().enumerate() {
-				if core_id_to_interrupt != usize::try_from(core_id).unwrap() {
-					let destination = u64::from(apic_id) << 32;
-					local_apic_write(
-						IA32_X2APIC_ICR,
-						destination
-							| APIC_ICR_LEVEL_ASSERT
-							| APIC_ICR_DELIVERY_MODE_FIXED
-							| u64::from(TLB_FLUSH_INTERRUPT_NUMBER),
-					);
-				}
+		for (core_id_to_interrupt, &apic_id) in apic_ids.iter().enumerate() {
+			if core_id_to_interrupt != usize::try_from(core_id).unwrap() {
+				let destination = u64::from(apic_id) << 32;
+				local_apic_write(
+					IA32_X2APIC_ICR,
+					destination
+						| APIC_ICR_LEVEL_ASSERT
+						| APIC_ICR_DELIVERY_MODE_FIXED
+						| u64::from(TLB_FLUSH_INTERRUPT_NUMBER),
+				);
 			}
-		});
+		}
 	}
 }
 
@@ -806,18 +846,16 @@ pub fn wakeup_core(core_id_to_wakeup: CoreId) {
 		&& !processor::supports_mwait()
 		&& scheduler::sleep_state::try_wake_up(core_id_to_wakeup)
 	{
-		without_interrupts(|| {
-			let apic_ids = CPU_LOCAL_APIC_IDS.lock();
-			let local_apic_id = apic_ids[core_id_to_wakeup as usize];
-			let destination = u64::from(local_apic_id) << 32;
-			local_apic_write(
-				IA32_X2APIC_ICR,
-				destination
-					| APIC_ICR_LEVEL_ASSERT
-					| APIC_ICR_DELIVERY_MODE_FIXED
-					| u64::from(WAKEUP_INTERRUPT_NUMBER),
-			);
-		});
+		let apic_ids = CPU_LOCAL_APIC_IDS.lock();
+		let local_apic_id = apic_ids[core_id_to_wakeup as usize];
+		let destination = u64::from(local_apic_id) << 32;
+		local_apic_write(
+			IA32_X2APIC_ICR,
+			destination
+				| APIC_ICR_LEVEL_ASSERT
+				| APIC_ICR_DELIVERY_MODE_FIXED
+				| u64::from(WAKEUP_INTERRUPT_NUMBER),
+		);
 	}
 }
 
@@ -834,46 +872,6 @@ fn local_apic_read(x2apic_msr: u32) -> u32 {
 	} else {
 		unsafe { *(translate_x2apic_msr_to_xapic_address(x2apic_msr).as_ptr::<u32>()) }
 	}
-}
-
-fn ioapic_write(reg: u32, value: u32) {
-	unsafe {
-		IOAPIC_ADDRESS
-			.get()
-			.unwrap()
-			.as_mut_ptr::<u32>()
-			.write_volatile(reg);
-
-		(*IOAPIC_ADDRESS.get().unwrap() + 4 * size_of::<u32>())
-			.as_mut_ptr::<u32>()
-			.write_volatile(value);
-	}
-}
-
-fn ioapic_read(reg: u32) -> u32 {
-	let value;
-
-	unsafe {
-		IOAPIC_ADDRESS
-			.get()
-			.unwrap()
-			.as_mut_ptr::<u32>()
-			.write_volatile(reg);
-
-		value = (*IOAPIC_ADDRESS.get().unwrap() + 4 * size_of::<u32>())
-			.as_ptr::<u32>()
-			.read_volatile();
-	}
-
-	value
-}
-
-fn ioapic_version() -> u32 {
-	ioapic_read(IOAPIC_REG_VER) & 0xff
-}
-
-fn ioapic_max_redirection_entry() -> u8 {
-	((ioapic_read(IOAPIC_REG_VER) >> 16) & 0xff) as u8
 }
 
 fn local_apic_write(x2apic_msr: u32, value: u64) {

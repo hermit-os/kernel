@@ -79,43 +79,42 @@ bitflags! {
 }
 
 impl PageTableEntryFlags {
-	#[expect(dead_code)]
 	pub fn present(&mut self) -> &mut Self {
 		self.insert(PageTableEntryFlags::PRESENT);
 		self
 	}
 
-	pub fn device(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::NORMAL);
-		self.remove(PageTableEntryFlags::NORMAL_NC);
-		self.remove(PageTableEntryFlags::DEVICE_NGNRE);
-		self.remove(PageTableEntryFlags::DEVICE_GRE);
-		self.insert(PageTableEntryFlags::DEVICE_NGNRNE);
+	/// Cacheable, writable, non-executable memory.
+	pub fn normal() -> Self {
+		PageTableEntryFlags::NORMAL
+			| PageTableEntryFlags::PRIVILEGED_EXECUTE_NEVER
+			| PageTableEntryFlags::UNPRIVILEGED_EXECUTE_NEVER
+	}
+
+	/// Device (nGnRnE), writable, non-executable memory.
+	pub fn device() -> Self {
+		PageTableEntryFlags::DEVICE_NGNRNE
+			| PageTableEntryFlags::PRIVILEGED_EXECUTE_NEVER
+			| PageTableEntryFlags::UNPRIVILEGED_EXECUTE_NEVER
+	}
+
+	pub fn set_writable(&mut self, writable: bool) -> &mut Self {
+		if writable {
+			self.remove(PageTableEntryFlags::READ_ONLY);
+		} else {
+			self.insert(PageTableEntryFlags::READ_ONLY);
+		}
 		self
 	}
 
-	pub fn normal(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::NORMAL_NC);
-		self.remove(PageTableEntryFlags::DEVICE_NGNRE);
-		self.remove(PageTableEntryFlags::DEVICE_GRE);
-		self.insert(PageTableEntryFlags::NORMAL);
-		self
-	}
-
-	#[expect(dead_code)]
-	pub fn read_only(&mut self) -> &mut Self {
-		self.insert(PageTableEntryFlags::READ_ONLY);
-		self
-	}
-
-	pub fn writable(&mut self) -> &mut Self {
-		self.remove(PageTableEntryFlags::READ_ONLY);
-		self
-	}
-
-	pub fn execute_disable(&mut self) -> &mut Self {
-		self.insert(PageTableEntryFlags::PRIVILEGED_EXECUTE_NEVER);
-		self.insert(PageTableEntryFlags::UNPRIVILEGED_EXECUTE_NEVER);
+	pub fn set_execute(&mut self, execute: bool) -> &mut Self {
+		let execute_never = PageTableEntryFlags::PRIVILEGED_EXECUTE_NEVER
+			| PageTableEntryFlags::UNPRIVILEGED_EXECUTE_NEVER;
+		if execute {
+			self.remove(execute_never);
+		} else {
+			self.insert(execute_never);
+		}
 		self
 	}
 }
@@ -599,65 +598,60 @@ pub fn virtual_to_physical(virtual_address: VirtAddr) -> Option<PhysAddr> {
 pub fn map<S: PageSize>(
 	mut virtual_address: VirtAddr,
 	mut physical_address: PhysAddr,
-	mut count: usize,
+	count: usize,
 	flags: PageTableEntryFlags,
 ) {
 	trace!(
 		"Mapping virtual address {virtual_address:p} to physical address {physical_address:p} ({count} pages)"
 	);
 
-	if count < GROUP_SIZE {
-		let range = get_page_range::<S>(virtual_address, count);
-		let root_pagetable = unsafe { &mut *(L0TABLE_ADDRESS.as_mut_ptr::<PageTable<L0Table>>()) };
-		root_pagetable.map_pages(range, physical_address, flags);
-	} else {
-		// map to GROUP_SIZE*S:SIZE boundary
-		let offset = virtual_address.as_usize() % (GROUP_SIZE * S::SIZE as usize);
-		if offset > 0 {
-			map::<S>(
-				virtual_address,
-				physical_address,
-				offset / S::SIZE as usize,
-				flags,
-			);
-			virtual_address += offset;
-			physical_address += offset;
-			count -= offset / S::SIZE as usize;
-		}
+	let (head, body, tail) = split_contiguous::<S>(virtual_address, physical_address, count);
+	let root_pagetable = unsafe { &mut *(L0TABLE_ADDRESS.as_mut_ptr::<PageTable<L0Table>>()) };
 
-		// map with contiguous bit
-		if count >= GROUP_SIZE {
-			let map_pages = count.align_down(GROUP_SIZE);
-			let range = get_page_range::<S>(virtual_address, map_pages);
-			let root_pagetable =
-				unsafe { &mut *(L0TABLE_ADDRESS.as_mut_ptr::<PageTable<L0Table>>()) };
-
-			trace!("Mapping {map_pages} pages with contiguous bit");
-			root_pagetable.map_pages(
-				range,
-				physical_address,
-				flags | PageTableEntryFlags::CONTIGUOUS,
-			);
-			virtual_address += map_pages * S::SIZE as usize;
-			physical_address += map_pages * S::SIZE as usize;
-			count -= map_pages;
+	for (pages, extra_flags) in [
+		(head, PageTableEntryFlags::empty()),
+		(body, PageTableEntryFlags::CONTIGUOUS),
+		(tail, PageTableEntryFlags::empty()),
+	] {
+		if pages == 0 {
+			continue;
 		}
-
-		// map the remaining pages
-		if count > 0 {
-			map::<S>(virtual_address, physical_address, count, flags);
-		}
+		let range = get_page_range::<S>(virtual_address, pages);
+		root_pagetable.map_pages(range, physical_address, flags | extra_flags);
+		virtual_address += pages * S::SIZE as usize;
+		physical_address += pages * S::SIZE as usize;
 	}
+}
+
+/// Splits a mapping of `count` pages into `(head, body, tail)` page counts, where `body`
+/// is `GROUP_SIZE * S::SIZE`-aligned and may use the contiguous bit.
+fn split_contiguous<S: PageSize>(
+	virtual_address: VirtAddr,
+	physical_address: PhysAddr,
+	count: usize,
+) -> (usize, usize, usize) {
+	let group_bytes = GROUP_SIZE * S::SIZE as usize;
+	let congruent =
+		(virtual_address.as_usize() ^ physical_address.as_usize()).is_multiple_of(group_bytes);
+	if !congruent {
+		// virt. and phys. addresses don't align -> can't be set contiguous
+		return (count, 0, 0);
+	}
+
+	let offset = virtual_address.as_usize() % group_bytes;
+	let head = if offset == 0 {
+		0
+	} else {
+		((group_bytes - offset) / S::SIZE as usize).min(count)
+	};
+	let body = (count - head).align_down(GROUP_SIZE);
+	(head, body, count - head - body)
 }
 
 /// Maps `nr_pages` pages at address `virt_addr`. If the allocation of a physical memory failed,
 /// the number of successful mapped pages are returned as error value.
 pub fn map_heap<S: PageSize>(virt_addr: VirtAddr, nr_pages: usize) -> Result<(), usize> {
-	let flags = {
-		let mut flags = PageTableEntryFlags::empty();
-		flags.normal().writable().execute_disable();
-		flags
-	};
+	let flags = PageTableEntryFlags::normal();
 	let mut map_counter = 0;
 
 	while map_counter < nr_pages {
@@ -690,11 +684,7 @@ pub fn map_heap<S: PageSize>(virt_addr: VirtAddr, nr_pages: usize) -> Result<(),
 #[allow(dead_code)]
 pub fn identity_map<S: PageSize>(phys_addr: PhysAddr) {
 	let virt_addr = VirtAddr::new(phys_addr.as_u64());
-	let flags = {
-		let mut flags = PageTableEntryFlags::empty();
-		flags.normal().writable().execute_disable();
-		flags
-	};
+	let flags = PageTableEntryFlags::normal();
 
 	map::<S>(virt_addr, phys_addr, 1, flags);
 }
@@ -737,4 +727,36 @@ pub unsafe fn init() {
 	assert!(t_gran4);
 
 	// page tables are already initialized, we have just to remove obsolete entries
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn split_aligned() {
+		fn split(
+			virtual_address: u64,
+			physical_address: u64,
+			count: usize,
+		) -> (usize, usize, usize) {
+			split_contiguous::<BasePageSize>(
+				VirtAddr::new(virtual_address),
+				PhysAddr::new(physical_address),
+				count,
+			)
+		}
+		// aligned
+		assert_eq!(split(0x1_0000, 0x4001_0000, 40), (0, 32, 8));
+
+		// unaligned_start
+		assert_eq!(split(0x3000, 0x4000_3000, 40), (13, 16, 11));
+
+		// shorter_than_group
+		assert_eq!(split(0x3000, 0x4000_3000, 5), (5, 0, 0));
+		assert_eq!(split(0x1_0000, 0x4001_0000, 15), (0, 0, 15));
+
+		// incongruent
+		assert_eq!(split(0x8000_0000_0000, 0x6_d4d1_2000, 40), (40, 0, 0));
+	}
 }

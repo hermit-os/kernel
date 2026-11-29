@@ -99,6 +99,11 @@ pub(crate) fn get_application_parameters() -> (i32, *const *const u8, *const *co
 }
 
 pub(crate) fn shutdown(arg: i32) -> ! {
+	// force completion of pending disk writes
+	if fs::sync().is_err() {
+		error!("Unable to synchronize file system!");
+	}
+
 	// print some performance statistics
 	crate::arch::kernel::print_statistics();
 
@@ -400,7 +405,7 @@ pub unsafe extern "C" fn sys_readv(fd: RawFd, iov: *const iovec, iovcnt: usize) 
 		);
 
 		if len < 0 {
-			return len;
+			return if read_bytes > 0 { read_bytes } else { len };
 		}
 
 		read_bytes += len;
@@ -477,7 +482,11 @@ pub unsafe extern "C" fn sys_writev(fd: RawFd, iov: *const iovec, iovcnt: usize)
 		);
 
 		if len < 0 {
-			return len;
+			return if written_bytes > 0 {
+				written_bytes
+			} else {
+				len
+			};
 		}
 
 		written_bytes += len;

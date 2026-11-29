@@ -50,8 +50,8 @@ static NO_TASKS: AtomicU32 = AtomicU32::new(0);
 const PREEMPTION_SLICE_US: u64 = 10_000;
 /// Map between Core ID and per-core scheduler
 #[cfg(feature = "smp")]
-static SCHEDULER_INPUTS: SpinMutex<Vec<&InterruptTicketMutex<SchedulerInput>>> =
-	SpinMutex::new(Vec::new());
+static SCHEDULER_INPUTS: InterruptSpinMutex<Vec<&InterruptTicketMutex<SchedulerInput>>> =
+	InterruptSpinMutex::new(Vec::new());
 /// Map between Task ID and Queue of waiting tasks
 static WAITING_TASKS: InterruptTicketMutex<BTreeMap<TaskId, VecDeque<TaskHandle>>> =
 	InterruptTicketMutex::new(BTreeMap::new());
@@ -197,7 +197,7 @@ impl PerCoreSchedulerExt for &mut PerCoreScheduler {
 				current_task_borrowed.id, exit_code
 			);
 			current_task_borrowed.status = TaskStatus::Finished;
-			NO_TASKS.fetch_sub(1, Ordering::SeqCst);
+			let remaining_tasks = NO_TASKS.fetch_sub(1, Ordering::SeqCst) - 1;
 
 			let current_id = current_task_borrowed.id;
 			drop(current_task_borrowed);
@@ -210,6 +210,11 @@ impl PerCoreSchedulerExt for &mut PerCoreScheduler {
 			}
 
 			TASKS.lock().remove(&current_id);
+
+			assert!(
+				remaining_tasks != 0,
+				"Last task exited with exit code {exit_code}"
+			);
 		});
 
 		self.reschedule();
@@ -415,7 +420,9 @@ impl PerCoreScheduler {
 	#[cfg(not(feature = "smp"))]
 	pub fn custom_wakeup(&mut self, task: TaskHandle) {
 		without_interrupts(|| {
-			let task = self.blocked_tasks.custom_wakeup(task);
+			let Some(task) = self.blocked_tasks.custom_wakeup(task) else {
+				return;
+			};
 			self.ready_queue.push(task);
 			// The woken task is now ready. Arm the preemption timer so the running
 			// task — which may be CPU-bound and never yield — is preempted soon and
@@ -432,7 +439,9 @@ impl PerCoreScheduler {
 	pub fn custom_wakeup(&mut self, task: TaskHandle) {
 		if task.get_core_id() == self.core_id {
 			without_interrupts(|| {
-				let task = self.blocked_tasks.custom_wakeup(task);
+				let Some(task) = self.blocked_tasks.custom_wakeup(task) else {
+					return;
+				};
 				self.ready_queue.push(task);
 				// The woken task is now ready on this core. Arm the preemption timer
 				// so the running (possibly non-yielding) task is preempted soon.
@@ -593,20 +602,21 @@ impl PerCoreScheduler {
 	}
 
 	pub fn dup_object2(&self, fd1: RawFd, fd2: RawFd) -> io::Result<RawFd> {
-		without_interrupts(|| {
+		// Closing the replaced object may block, so drop it only after
+		// releasing the object map and the current task.
+		let replaced = without_interrupts(|| -> io::Result<_> {
 			let current_task = self.current_task.borrow();
 			let mut object_map = current_task.object_map.write();
 
 			let obj = object_map.get(&fd1).cloned().ok_or(Errno::Badf)?;
 
-			match object_map.entry(fd2) {
-				hash_map::Entry::Occupied(_occupied_entry) => Err(Errno::Mfile),
-				hash_map::Entry::Vacant(vacant_entry) => {
-					vacant_entry.insert(obj);
-					Ok(fd2)
-				}
-			}
-		})
+			Ok(object_map.insert(fd2, obj))
+		})?;
+
+		if replaced.is_some() {
+			debug!("dup2({fd1}, {fd2}): replaced previously open fd {fd2}");
+		}
+		Ok(fd2)
 	}
 
 	/// Remove a IO interface, which is named by the file descriptor
@@ -726,8 +736,9 @@ impl PerCoreScheduler {
 		let mut input_locked = CoreLocal::get().scheduler_input.lock();
 
 		while let Some(task) = input_locked.wakeup_tasks.pop_front() {
-			let task = self.blocked_tasks.custom_wakeup(task);
-			self.ready_queue.push(task);
+			if let Some(task) = self.blocked_tasks.custom_wakeup(task) {
+				self.ready_queue.push(task);
+			}
 		}
 
 		while let Some(new_task) = input_locked.new_tasks.pop_front() {
@@ -747,7 +758,7 @@ impl PerCoreScheduler {
 			interrupts::disable();
 
 			// run async tasks
-			crate::executor::run();
+			let async_pending = crate::executor::run();
 
 			// do housekeeping
 			#[cfg(feature = "smp")]
@@ -755,7 +766,10 @@ impl PerCoreScheduler {
 			core_scheduler.cleanup_tasks();
 
 			if core_scheduler.ready_queue.is_empty() {
-				if backoff.is_completed() {
+				// Do not halt while async tasks are still runnable, e.g. the network
+				// task that re-queued itself because another core holds the NIC lock
+				// (#2729). Otherwise it would only run again on the next interrupt.
+				if backoff.is_completed() && !async_pending {
 					interrupts::enable_and_wait();
 					backoff.reset();
 				} else {
@@ -906,7 +920,16 @@ fn get_tid() -> TaskId {
 
 #[inline]
 pub(crate) fn abort() -> ! {
-	core_scheduler().exit(-1)
+	cfg_select! {
+		feature = "common-os" => {
+			error!("Aborting tread execution");
+			core_scheduler().exit(-1)
+		}
+		_ => {
+			error!("Aborting kernel execution");
+			shutdown(-1);
+		}
+	}
 }
 
 /// Add a per-core scheduler for the current core.

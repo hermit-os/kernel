@@ -1,14 +1,13 @@
-use alloc::string::String;
 use alloc::vec::Vec;
+use core::ptr;
 use core::ptr::NonNull;
-use core::{ptr, str};
 
 use align_address::Align;
 use free_list::PageRange;
 #[cfg(any(
 	feature = "virtio-fs",
 	feature = "virtio-rng",
-	feature = "virtio-vsock",
+	feature = "virtio-vsock"
 ))]
 use hermit_sync::InterruptTicketMutex;
 use hermit_sync::without_interrupts;
@@ -18,6 +17,8 @@ use volatile::VolatileRef;
 use crate::arch::mm::paging;
 use crate::arch::mm::paging::{BasePageSize, PageSize};
 use crate::drivers::InterruptHandlerMap;
+#[cfg(feature = "virtio-blk")]
+use crate::drivers::blk::VirtioBlkDriver;
 #[cfg(feature = "virtio-fs")]
 use crate::drivers::fs::VirtioFsDriver;
 #[cfg(feature = "virtio-net")]
@@ -26,6 +27,7 @@ use crate::drivers::net::virtio::VirtioNetDriver;
 use crate::drivers::rng::VirtioRngDriver;
 use crate::drivers::virtio::transport::mmio as mmio_virtio;
 #[cfg(any(
+	feature = "virtio-blk",
 	feature = "virtio-console",
 	feature = "virtio-fs",
 	feature = "virtio-net",
@@ -35,7 +37,7 @@ use crate::drivers::virtio::transport::mmio as mmio_virtio;
 use crate::drivers::virtio::transport::mmio::VirtioDriver;
 #[cfg(feature = "virtio-vsock")]
 use crate::drivers::vsock::VirtioVsockDriver;
-use crate::env;
+use crate::env::{self, VirtioMmioDevice};
 #[cfg(any(feature = "rtl8139", feature = "virtio-net"))]
 use crate::executor::device::NETWORK_DEVICE;
 use crate::init_cell::InitCell;
@@ -46,6 +48,8 @@ static MMIO_DRIVERS: InitCell<Vec<MmioDriver>> = InitCell::new(Vec::new());
 #[allow(clippy::enum_variant_names, clippy::large_enum_variant)]
 #[non_exhaustive]
 pub(crate) enum MmioDriver {
+	#[cfg(feature = "virtio-blk")]
+	VirtioBlk(VirtioBlkDriver),
 	#[cfg(feature = "virtio-fs")]
 	VirtioFs(InterruptTicketMutex<VirtioFsDriver>),
 	#[cfg(feature = "virtio-rng")]
@@ -55,6 +59,15 @@ pub(crate) enum MmioDriver {
 }
 
 impl MmioDriver {
+	#[cfg(feature = "virtio-blk")]
+	fn get_block_driver(&self) -> Option<&VirtioBlkDriver> {
+		#[allow(unreachable_patterns)]
+		match self {
+			Self::VirtioBlk(drv) => Some(drv),
+			_ => None,
+		}
+	}
+
 	#[cfg(feature = "virtio-fs")]
 	fn get_filesystem_driver(&self) -> Option<&InterruptTicketMutex<VirtioFsDriver>> {
 		#[allow(unreachable_patterns)]
@@ -130,31 +143,52 @@ fn detect_device(phys_addr: usize) -> Option<VolatileRef<'static, DeviceRegister
 }
 
 fn check_linux_args(
-	linux_mmio: &'static [String],
+	devices: &'static [VirtioMmioDevice],
 ) -> impl Iterator<Item = (VolatileRef<'static, DeviceRegisters>, u8)> {
-	linux_mmio
-		.iter()
-		.inspect(|arg| trace!("Checking Linux parameter {arg}..."))
-		.flat_map(move |arg| {
-			if let Some(arg) = arg.trim().trim_matches(char::from(0)).strip_prefix("4K@") {
-				let v: Vec<&str> = arg.trim().split(':').collect();
-				let without_prefix = v[0].trim_start_matches("0x");
-				let phys_addr = usize::from_str_radix(without_prefix, 16).unwrap();
-				let irq: u8 = v[1].parse::<u8>().unwrap();
-				detect_device(phys_addr).map(|mmio| (mmio, irq))
-			} else {
-				warn!("Invalid prefix in {arg}");
-				None
-			}
+	devices.iter().filter_map(|device| {
+		let phys_addr = usize::try_from(device.base).ok()?;
+		detect_device(phys_addr).map(|mmio| (mmio, device.irq))
+	})
+}
+
+/// Returns the virtio-mmio devices (`LNRO0005`) described by ACPI,
+/// or `None` if there are no ACPI tables.
+#[cfg(feature = "acpi")]
+fn acpi_devices() -> Option<Vec<(VolatileRef<'static, DeviceRegisters>, u8)>> {
+	use acpi::aml::resource::{MemoryRangeDescriptor, Resource};
+
+	let devices = crate::acpi::find_devices("LNRO0005")?
+		.into_iter()
+		.filter_map(|resources| {
+			let base = resources.iter().find_map(|resource| match resource {
+				Resource::MemoryRange(MemoryRangeDescriptor::FixedLocation {
+					base_address,
+					..
+				}) => Some(*base_address),
+				_ => None,
+			})?;
+			let irq = resources.iter().find_map(|resource| match resource {
+				Resource::Irq(irq) => Some(irq.irq),
+				_ => None,
+			})?;
+			let irq = u8::try_from(irq).ok()?;
+			detect_device(usize::try_from(base).unwrap()).map(|mmio| (mmio, irq))
 		})
+		.collect();
+	Some(devices)
+}
+
+#[cfg(not(feature = "acpi"))]
+fn acpi_devices() -> Option<Vec<(VolatileRef<'static, DeviceRegisters>, u8)>> {
+	None
 }
 
 fn guess_device() -> impl Iterator<Item = (VolatileRef<'static, DeviceRegisters>, u8)> {
 	// From https://gitlab.com/qemu-project/qemu/-/blob/v10.2.2/include/hw/i386/microvm.h#L53.
 	const VIRTIO_MMIO_BASE: usize = 0xfeb0_0000;
-	// Although these values are not constants in reality, those are the values
-	// that we have for our configuration at the time of writing, based on
+	// The layout of QEMU's microvm without ACPI, from
 	// https://gitlab.com/qemu-project/qemu/-/blob/v10.2.2/hw/i386/microvm.c#L188-204.
+	// With ACPI, the devices are found through the DSDT.
 	const VIRTIO_IRQ_BASE: u8 = 5;
 	const VIRTIO_NUM_TRANSPORTS: u8 = 8;
 
@@ -165,6 +199,7 @@ fn guess_device() -> impl Iterator<Item = (VolatileRef<'static, DeviceRegisters>
 }
 
 #[cfg(any(
+	feature = "virtio-blk",
 	feature = "virtio-fs",
 	feature = "virtio-rng",
 	feature = "virtio-vsock",
@@ -182,6 +217,14 @@ pub(crate) fn get_filesystem_driver() -> Option<&'static InterruptTicketMutex<Vi
 		.get()?
 		.iter()
 		.find_map(|drv| drv.get_filesystem_driver())
+}
+
+#[cfg(feature = "virtio-blk")]
+pub(crate) fn get_block_driver() -> Option<&'static VirtioBlkDriver> {
+	MMIO_DRIVERS
+		.get()?
+		.iter()
+		.find_map(|drv| drv.get_block_driver())
 }
 
 #[cfg(feature = "virtio-rng")]
@@ -210,6 +253,10 @@ fn register_mmio(
 		Ok(VirtioDriver::Console(drv)) => {
 			crate::console::switch_to_virtio(*drv);
 		}
+		#[cfg(feature = "virtio-blk")]
+		Ok(VirtioDriver::Blk(drv)) => {
+			register_driver(MmioDriver::VirtioBlk(*drv));
+		}
 		#[cfg(feature = "virtio-fs")]
 		Ok(VirtioDriver::Fs(drv)) => {
 			register_driver(MmioDriver::VirtioFs(InterruptTicketMutex::new(*drv)));
@@ -235,7 +282,8 @@ pub(crate) fn init_drivers(handlers: &mut InterruptHandlerMap) {
 		let linux_mmio = env::mmio();
 
 		if linux_mmio.is_empty() {
-			for (mmio, irq) in guess_device() {
+			let devices = acpi_devices().unwrap_or_else(|| guess_device().collect());
+			for (mmio, irq) in devices {
 				register_mmio(mmio, irq, handlers);
 			}
 		} else {

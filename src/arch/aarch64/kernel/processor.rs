@@ -221,18 +221,16 @@ pub fn shutdown(error_code: i32) -> ! {
 
 	cfg_select! {
 		feature = "semihosting" => semihosting::process::exit(error_code),
-		_ => {
-			unsafe {
-				const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
-				// call hypervisor to shut down the system
-				asm!("hvc #0", in("x0") PSCI_SYSTEM_OFF, options(nomem, nostack));
+		_ => {unsafe {
+			const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
+			// call hypervisor to shut down the system
+			asm!("hvc #0", in("x0") PSCI_SYSTEM_OFF, options(nomem, nostack));
 
-				// we should never reach this point
-				loop {
-					aarch64_cpu::asm::wfe();
-				}
+			// we should never reach this point
+			loop {
+				aarch64_cpu::asm::wfe();
 			}
-		}
+		}}
 	}
 }
 
@@ -273,6 +271,17 @@ pub fn configure() {
 
 	#[cfg(feature = "uhyve")]
 	if env::start_info().is_uhyve() {
+		return;
+	}
+
+	// Firecracker does not expose a PMU by default.
+	let id_aa64dfr0_el1: u64;
+	unsafe {
+		asm!("mrs {}, id_aa64dfr0_el1", out(reg) id_aa64dfr0_el1, options(nostack, nomem));
+	}
+	let pmu_version = (id_aa64dfr0_el1 >> 8) & 0xf;
+	if pmu_version == 0 || pmu_version == 0xf {
+		debug!("No PMU available");
 		return;
 	}
 

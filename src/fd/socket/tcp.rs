@@ -2,9 +2,9 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::future;
-use core::sync::atomic::{AtomicU16, Ordering};
 use core::task::Poll;
 
+use hermit_sync::SpinMutex;
 use smoltcp::iface;
 use smoltcp::socket::tcp;
 use smoltcp::time::Duration;
@@ -23,9 +23,14 @@ use crate::io;
 use crate::syscalls::socket::Af;
 
 fn get_ephemeral_port() -> u16 {
-	static LOCAL_ENDPOINT: AtomicU16 = AtomicU16::new(49152);
+	static LOCAL_ENDPOINT_LOCK: SpinMutex<u16> = SpinMutex::new(49152);
 
-	LOCAL_ENDPOINT.fetch_add(1, Ordering::SeqCst)
+	let mut guard = LOCAL_ENDPOINT_LOCK.lock();
+	*guard += 1;
+	if *guard == 0 {
+		*guard = 1024;
+	}
+	*guard
 }
 
 pub struct Socket {
@@ -119,7 +124,7 @@ impl ObjectInterface for Socket {
 			for handle in self.handle.iter() {
 				let socket = nic.get_mut_socket::<tcp::Socket<'_>>(*handle);
 				match socket.state() {
-					tcp::State::Closed | tcp::State::Closing | tcp::State::CloseWait => {
+					tcp::State::Closed | tcp::State::Closing => {
 						let available = PollEvent::POLLOUT
 							| PollEvent::POLLWRNORM
 							| PollEvent::POLLWRBAND
@@ -145,7 +150,10 @@ impl ObjectInterface for Socket {
 					_ => {
 						let mut available = PollEvent::empty();
 
-						if socket.can_recv() || socket.may_recv() && self.is_listen {
+						if socket.can_recv()
+							|| socket.may_recv() && self.is_listen
+							|| socket.state() == tcp::State::CloseWait
+						{
 							// In case, we just establish a fresh connection in non-blocking mode, we try to read data.
 							available.insert(
 								PollEvent::POLLIN | PollEvent::POLLRDNORM | PollEvent::POLLRDBAND,
@@ -221,9 +229,7 @@ impl ObjectInterface for Socket {
 			let n = future::poll_fn(|cx| {
 				self.with(|socket| {
 					match socket.state() {
-						tcp::State::Closed | tcp::State::Closing | tcp::State::CloseWait => {
-							Poll::Ready(Ok(0))
-						}
+						tcp::State::Closed | tcp::State::Closing => Poll::Ready(Ok(0)),
 						tcp::State::FinWait1
 						| tcp::State::FinWait2
 						| tcp::State::Listen
@@ -463,6 +469,13 @@ impl ObjectInterface for Socket {
 			SocketOption::SocketOption(SocketOptionSocket::SoRcvbuf) => {
 				Ok(c_int::try_from(socket.recv_capacity()).unwrap())
 			}
+			// mio/tokio query SO_ERROR after a nonblocking connect: 0 means connected.
+			// smoltcp keeps no pending socket error; a refused or reset connection
+			// attempt leaves the socket closed.
+			SocketOption::SocketOption(SocketOptionSocket::SoError) => Ok(match socket.state() {
+				tcp::State::Closed | tcp::State::TimeWait => Errno::Connrefused as c_int,
+				_ => 0,
+			}),
 			other => {
 				warn!("TCP: unsupported option {other:?}");
 				Err(Errno::Inval)
