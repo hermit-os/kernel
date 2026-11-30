@@ -14,7 +14,7 @@ const PE_HEADER_POS: usize = 0x40;
 
 /// The size of the Optional Section of the header
 const LINUX_MAGIC_POS: usize = 0x202;
-const LINUX_MAX_INITRD_SIZE_POS: usize = 0x22C;
+const LINUX_MAX_INITRD_SIZE_POS: usize = 0x22c;
 
 const SYMBOL_TABLE_SIZE: usize = 40;
 
@@ -27,12 +27,12 @@ impl PEFile {
 	/// Write the first 0x40 bytes of the PE file, corresponding to the DOS section
 	fn write_dos_header(&mut self) {
 		let mut dos_header = vec![0x00u8; 0x40];
-		dos_header[0] = 0x4D;
-		dos_header[1] = 0x5A;
-		dos_header.as_mut_slice()[0x38..0x3C].copy_from_slice(
+		dos_header[0] = 0x4d;
+		dos_header[1] = 0x5a;
+		dos_header.as_mut_slice()[0x38..0x3c].copy_from_slice(
 			&[0xcd, 0x23, 0x82, 0x81], // base DOS code, does nothing
 		);
-		dos_header.as_mut_slice()[0x3C..0x40]
+		dos_header.as_mut_slice()[0x3c..0x40]
 			.copy_from_slice(&u32::try_from(PE_HEADER_POS).unwrap().to_le_bytes()[0..4]);
 
 		self.output_handle
@@ -42,7 +42,7 @@ impl PEFile {
 
 	/// Reads the original PE header position
 	fn pe_header_pos(&self) -> usize {
-		let pe_header_pos: [u8; 4] = (&self.original_data[0x3C..0x40]).try_into().unwrap();
+		let pe_header_pos: [u8; 4] = (&self.original_data[0x3c..0x40]).try_into().unwrap();
 		let pe_header_pos = u32::from_le_bytes(pe_header_pos);
 
 		usize::try_from(pe_header_pos).unwrap()
