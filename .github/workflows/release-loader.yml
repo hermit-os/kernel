@@ -11,7 +11,7 @@ env:
 defaults:
   run:
     shell: bash
-    working-directory: crates/loader
+    working-directory: loader
 
 jobs:
   release:

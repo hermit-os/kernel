@@ -59,7 +59,7 @@ impl Clippy {
 		}
 
 		cmd!(sh, "cargo clippy")
-			.arg("--manifest-path=hermit-builtins/Cargo.toml")
+			.arg("--manifest-path=crates/hermit-builtins/Cargo.toml")
 			.arg("--target=x86_64-unknown-none")
 			.run()?;
 

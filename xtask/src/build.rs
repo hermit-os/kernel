@@ -74,7 +74,7 @@ impl Build {
 		eprintln!("Building hermit-builtins");
 		let mut cargo = crate::cargo();
 		cargo
-			.current_dir("hermit-builtins")
+			.current_dir("crates/hermit-builtins")
 			.arg("build")
 			.arg("--profile")
 			.arg(self.cargo_build.artifact.builtins_profile_path_component())
@@ -87,7 +87,7 @@ impl Build {
 
 		eprintln!("Exporting hermit-builtins symbols");
 		let builtins = self.cargo_build.artifact.builtins_archive();
-		let builtin_symbols = sh.read_file("hermit-builtins/exports")?;
+		let builtin_symbols = sh.read_file("crates/hermit-builtins/exports")?;
 		builtins.retain_symbols(builtin_symbols.lines().collect::<HashSet<_>>())?;
 
 		dist_archive.append(&builtins)?;

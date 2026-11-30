@@ -362,7 +362,7 @@ vsock = ["virtio-vsock"]
 workspace = true
 
 [dependencies]
-hermit-macro = { version = "=0.1.0", path = "hermit-macro" }
+hermit-macro = { version = "=0.1.0", path = "crates/hermit-macro" }
 
 acpi = { version = "6", optional = true }
 ahash = { version = "0.8", default-features = false }
@@ -461,8 +461,8 @@ built = { version = "0.8", features = ["git2", "chrono"] }
 llvm-tools = "0.1"
 
 [workspace]
-members = ["benches/*", "crates/*", "examples/*", "hermit-macro", "xtask"]
-exclude = ["crates/loader", "hermit-builtins"]
+members = ["benches/*", "crates/*", "examples/*", "crates/hermit-macro", "xtask"]
+exclude = ["loader", "crates/hermit-builtins"]
 
 [workspace.lints.rust]
 # Lint groups

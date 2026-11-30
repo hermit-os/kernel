@@ -25,7 +25,7 @@ impl Doc {
 			cmd!(sh, "cargo doc --target={triple}")
 				.arg("--no-deps")
 				.arg("--document-private-items")
-				.arg("--manifest-path=hermit-builtins/Cargo.toml")
+				.arg("--manifest-path=crates/hermit-builtins/Cargo.toml")
 				.run()?;
 		}
 

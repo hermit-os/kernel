@@ -33,8 +33,8 @@ jobs:
       - name: Build loader
         run: |
           cargo xtask build --target x86_64-multiboot --release
-          cp target/release/hermit-loader-x86_64-multiboot ../..
-        working-directory: crates/loader
+          cp target/release/hermit-loader-x86_64-multiboot ..
+        working-directory: loader
       - name: Run benchmarks
         uses: hermit-os/hermit-bench@main
         id: run-bench

@@ -59,7 +59,7 @@ impl Artifact {
 	}
 
 	pub fn builtins_target_dir(&self) -> PathBuf {
-		self.target_dir().join("hermit-builtins")
+		self.target_dir().join("crates/hermit-builtins")
 	}
 
 	pub fn builtins_archive(&self) -> Archive {

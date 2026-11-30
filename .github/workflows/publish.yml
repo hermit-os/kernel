@@ -39,8 +39,8 @@ jobs:
         for target in x86_64-multiboot x86_64-linux x86_64-uefi; do
           cargo xtask build --target "$target" --release
         done
-        cp target/release/hermit-loader-x86_64-multiboot target/release/hermit-loader-x86_64-linux target/release/hermit-loader-x86_64.efi ../..
-      working-directory: crates/loader
+        cp target/release/hermit-loader-x86_64-multiboot target/release/hermit-loader-x86_64-linux target/release/hermit-loader-x86_64.efi ..
+      working-directory: loader
     - name: Create dockerfile for rusty_demo
       run: |
         cat << END > Dockerfile

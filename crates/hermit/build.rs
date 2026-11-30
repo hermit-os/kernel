@@ -121,8 +121,8 @@ impl KernelSrc {
 		println!("cargo:rustc-link-lib=static=hermit");
 
 		self.rerun_if_changed_cargo(&self.src_dir.join("Cargo.toml"));
-		self.rerun_if_changed_cargo(&self.src_dir.join("hermit-builtins/Cargo.toml"));
-		self.rerun_if_changed_cargo(&self.src_dir.join("hermit-macro/Cargo.toml"));
+		self.rerun_if_changed_cargo(&self.src_dir.join("crates/hermit-builtins/Cargo.toml"));
+		self.rerun_if_changed_cargo(&self.src_dir.join("crates/hermit-macro/Cargo.toml"));
 
 		println!(
 			"cargo:rerun-if-changed={}",
