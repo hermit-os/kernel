@@ -462,7 +462,7 @@ llvm-tools = "0.1"
 
 [workspace]
 members = ["benches/*", "crates/*", "examples/*", "crates/hermit-macro", "xtask"]
-exclude = ["crates/loader", "crates/hermit-builtins"]
+exclude = ["loader", "crates/hermit-builtins"]
 
 [workspace.lints.rust]
 # Lint groups

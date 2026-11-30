@@ -59,18 +59,18 @@ $ HERMIT_LOG_LEVEL_FILTER="hermit::drivers::net=debug,smoltcp,error" cargo xtask
 ## Running an example
 
 The directory [`examples`](examples) contains Rust applications, which are linked with the kernel by the crate [`hermit`](crates/hermit).
-Running them requires [QEMU](https://www.qemu.org/) and the [Hermit loader](crates/loader).
+Running them requires [QEMU](https://www.qemu.org/) and the [Hermit loader](loader).
 The following steps build and run [`hello_world`](examples/hello_world) on x86_64.
 
 1. Build the loader:
 
    ```sh
-   cd crates/loader
+   cd loader
    cargo xtask build --target x86_64-multiboot --release
    cd ../..
    ```
 
-   The loader is located at `crates/loader/target/release/hermit-loader-x86_64-multiboot`.
+   The loader is located at `loader/target/release/hermit-loader-x86_64-multiboot`.
 
 2. Build the application together with the kernel:
 
@@ -86,7 +86,7 @@ The following steps build and run [`hello_world`](examples/hello_world) on x86_6
    qemu-system-x86_64 -cpu Skylake-Client -smp 1 -m 512M \
        -display none -serial stdio \
        -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-       -kernel crates/loader/target/release/hermit-loader-x86_64-multiboot \
+       -kernel loader/target/release/hermit-loader-x86_64-multiboot \
        -initrd target/x86_64-unknown-hermit/release/hello_world
    ```
 
@@ -100,7 +100,7 @@ The application is passed to the loader as a separate image:
 ```sh
 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,lpa2=off -smp 1 -m 512M \
     -display none -serial stdio -semihosting \
-    -kernel crates/loader/target/release/hermit-loader-aarch64-elf \
+    -kernel loader/target/release/hermit-loader-aarch64-elf \
     -device guest-loader,addr=0x48000000,initrd=target/aarch64-unknown-hermit/release/hello_world
 ```
 
@@ -110,7 +110,7 @@ The CI builds and runs the examples with `cargo xtask ci rs`, which also configu
 It expects the loader in the root directory of the repository:
 
 ```sh
-cp crates/loader/target/release/hermit-loader-x86_64-multiboot .
+cp loader/target/release/hermit-loader-x86_64-multiboot .
 cargo xtask ci rs --arch x86_64 --features hermit/loader --package hello_world qemu
 ```
 

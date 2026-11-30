@@ -3,7 +3,7 @@ name: Loader
 on:
   pull_request:
     paths:
-      - crates/loader/**
+      - loader/**
       - .github/workflows/loader.yml
   workflow_dispatch:
 
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-26.04
     defaults:
       run:
-        working-directory: crates/loader
+        working-directory: loader
     steps:
       - uses: actions/checkout@v7
       - uses: mkroening/rust-toolchain-toml@main
@@ -35,7 +35,7 @@ jobs:
     runs-on: ${{ (matrix.arch == 'aarch64' || matrix.arch == 'aarch64_be') && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     defaults:
       run:
-        working-directory: crates/loader
+        working-directory: loader
     strategy:
       fail-fast: false
       matrix:
@@ -74,7 +74,7 @@ jobs:
       - name: Build test images
         run: |
           image=target/${{ matrix.arch == 'riscv64' && 'riscv64gc' || matrix.arch }}-unknown-hermit/release/hello_world
-          data=crates/loader/data/${{ matrix.arch }}
+          data=loader/data/${{ matrix.arch }}
           mkdir -p $data
           cargo xtask ci rs --arch ${{ matrix.arch }} --profile release --features ${{ matrix.rs_features }} --package hello_world build
           cp $image $data/hello_world
