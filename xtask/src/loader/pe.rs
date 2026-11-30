@@ -142,7 +142,7 @@ impl PEFile {
 
 		self.output_handle
 			.write_all(&self.original_data.as_slice()[position..])
-			.expect("failed to write PE body")
+			.expect("failed to write PE body");
 	}
 
 	pub fn load_from_path<T: AsRef<Path>>(path: T) -> Self {

@@ -25,10 +25,11 @@ impl Firecracker {
 
 		let (firecracker_args, hermit_args) = ci::split_args(&self.firecracker_and_hermit_args);
 		let quoted_hermit_args = shlex::try_join(hermit_args.iter().map(AsRef::as_ref))?;
+		let loader = crate::loader::build_for_ci(crate::loader::Target::X86_64Linux)?;
 
 		let config = format!(
 			include_str!("firecracker_vm_config.json"),
-			kernel_image_path = "hermit-loader-x86_64-linux",
+			kernel_image_path = loader.display(),
 			initrd_path = image.display(),
 			boot_args = quoted_hermit_args,
 			vcpu_count = smp,

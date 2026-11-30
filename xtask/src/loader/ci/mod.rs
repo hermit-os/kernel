@@ -4,7 +4,7 @@ use clap::Subcommand;
 mod firecracker;
 mod qemu;
 
-/// Run CI tasks.
+/// Run loader CI tasks.
 #[derive(Subcommand)]
 pub enum Ci {
 	Firecracker(firecracker::Firecracker),
@@ -18,8 +18,4 @@ impl Ci {
 			Self::Qemu(qemu) => qemu.run(),
 		}
 	}
-}
-
-fn in_ci() -> bool {
-	std::env::var_os("CI") == Some("true".into())
 }

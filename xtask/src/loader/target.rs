@@ -33,9 +33,7 @@ impl Target {
 	#[cfg(feature = "ci")]
 	pub fn arch(&self) -> &'static str {
 		match self {
-			Self::X86_64Linux => "x86_64",
-			Self::X86_64Multiboot => "x86_64",
-			Self::X86_64Uefi => "x86_64",
+			Self::X86_64Linux | Self::X86_64Multiboot | Self::X86_64Uefi => "x86_64",
 			Self::Aarch64Elf | Self::Aarch64Linux => "aarch64",
 			Self::Aarch64BeElf => "aarch64_be",
 			Self::Riscv64Sbi => "riscv64",
@@ -44,8 +42,7 @@ impl Target {
 
 	pub fn triple(&self) -> &'static str {
 		match self {
-			Self::X86_64Linux => "x86_64-unknown-none",
-			Self::X86_64Multiboot => "x86_64-unknown-none",
+			Self::X86_64Linux | Self::X86_64Multiboot => "x86_64-unknown-none",
 			Self::X86_64Uefi => "x86_64-unknown-uefi",
 			Self::Aarch64Elf | Self::Aarch64Linux => "aarch64-unknown-none-softfloat",
 			Self::Aarch64BeElf => "aarch64_be-unknown-none-softfloat",
@@ -62,8 +59,7 @@ impl Target {
 
 	pub fn cargo_args(&self) -> &'static [&'static str] {
 		match self {
-			Self::X86_64Linux => &["--target=x86_64-unknown-none"],
-			Self::X86_64Multiboot => &["--target=x86_64-unknown-none"],
+			Self::X86_64Linux | Self::X86_64Multiboot => &["--target=x86_64-unknown-none"],
 			Self::X86_64Uefi => &["--target=x86_64-unknown-uefi"],
 			Self::Aarch64Elf | Self::Aarch64Linux => &["--target=aarch64-unknown-none-softfloat"],
 			Self::Aarch64BeElf => &[
@@ -88,18 +84,17 @@ impl Target {
 			Self::X86_64Linux | Self::X86_64Multiboot | Self::Aarch64Linux => {
 				&["-Crelocation-model=static"]
 			}
-			_ => &[],
+			Self::X86_64Uefi => &[],
 		}
 	}
 
 	pub fn feature_flags(&self) -> &'static [&'static str] {
 		match self {
-			Self::X86_64Linux => &["--features=x86_64-linux"],
-			Self::X86_64Multiboot => &["--features=x86_64-multiboot"],
+			Self::X86_64Linux | Self::X86_64Multiboot => &["--features=x86_64-multiboot"],
 			Self::Aarch64Elf | Self::Aarch64BeElf => &["--features=elf"],
 			Self::Aarch64Linux => &["--features=linux"],
 			Self::Riscv64Sbi => &["--features=sbi"],
-			_ => &[],
+			Self::X86_64Uefi => &[],
 		}
 	}
 

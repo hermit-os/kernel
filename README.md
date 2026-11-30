@@ -65,9 +65,7 @@ The following steps build and run [`hello_world`](examples/hello_world) on x86_6
 1. Build the loader:
 
    ```sh
-   cd loader
-   cargo xtask build --target x86_64-multiboot --release
-   cd ../..
+   cargo xtask loader build --target x86_64-multiboot --release
    ```
 
    The loader is located at `loader/target/release/hermit-loader-x86_64-multiboot`.
@@ -107,10 +105,9 @@ qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,lpa2=off -smp 1 -m 512M
 ### Running examples with xtask
 
 The CI builds and runs the examples with `cargo xtask ci rs`, which also configures QEMU for the requested devices.
-It expects the loader in the root directory of the repository:
+It builds the matching loader automatically:
 
 ```sh
-cp loader/target/release/hermit-loader-x86_64-multiboot .
 cargo xtask ci rs --arch x86_64 --features hermit/loader --package hello_world qemu
 ```
 

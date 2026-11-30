@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use xshell::Cmd;
 
-use crate::object::Object;
-use crate::target::Target;
+use crate::loader::object::Object;
+use crate::loader::target::Target;
 
 #[derive(Args)]
 pub struct Artifact {
@@ -39,33 +39,27 @@ impl Artifact {
 		}
 	}
 
-	pub fn target_dir(&self) -> &Path {
-		self.target_dir
+	pub fn target_dir(&self) -> PathBuf {
+		let target_dir = self
+			.target_dir
 			.as_deref()
-			.unwrap_or_else(|| Path::new("target"))
+			.unwrap_or_else(|| Path::new("target"));
+		super::root().join(target_dir)
 	}
 
 	pub fn build_object(&self) -> Object {
-		[
-			self.target_dir(),
-			self.target.triple().as_ref(),
-			self.profile_path_component().as_ref(),
-			self.target.image_name().as_ref(),
-		]
-		.iter()
-		.collect::<PathBuf>()
-		.into()
+		self.target_dir()
+			.join(self.target.triple())
+			.join(self.profile_path_component())
+			.join(self.target.image_name())
+			.into()
 	}
 
 	pub fn dist_object(&self) -> Object {
-		[
-			self.target_dir(),
-			self.profile_path_component().as_ref(),
-			self.target.dist_name().as_ref(),
-		]
-		.iter()
-		.collect::<PathBuf>()
-		.into()
+		self.target_dir()
+			.join(self.profile_path_component())
+			.join(self.target.dist_name())
+			.into()
 	}
 
 	#[cfg(feature = "ci")]

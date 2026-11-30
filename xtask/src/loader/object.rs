@@ -25,16 +25,16 @@ impl AsRef<Path> for Object {
 
 impl Object {
 	pub fn convert_to_elf32_i386(&self) -> Result<()> {
-		let sh = crate::sh()?;
-		let objcopy = crate::binutil("objcopy")?;
+		let sh = crate::loader::sh()?;
+		let objcopy = crate::binutil("llvm-objcopy");
 		let object = self.as_ref();
 		cmd!(sh, "{objcopy} --output-target elf32-i386 {object}").run()?;
 		Ok(())
 	}
 
 	pub fn convert_to_binary(&self) -> Result<()> {
-		let sh = crate::sh()?;
-		let objcopy = crate::binutil("objcopy")?;
+		let sh = crate::loader::sh()?;
+		let objcopy = crate::binutil("llvm-objcopy");
 		let object = self.as_ref();
 		cmd!(sh, "{objcopy} --output-target binary {object}").run()?;
 		Ok(())

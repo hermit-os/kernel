@@ -6,8 +6,9 @@ use clap::Args;
 use sysinfo::{CpuRefreshKind, System};
 use xshell::cmd;
 
-use crate::build::Build;
-use crate::target::Target;
+use crate::ci::in_ci;
+use crate::loader::build::Build;
+use crate::loader::target::Target;
 
 /// Run hermit-rs images on QEMU.
 #[derive(Args)]
@@ -50,19 +51,19 @@ impl Qemu {
 
 		self.image.get_or_insert_with(|| default_image.to_string());
 
-		if super::in_ci() {
-			eprintln!("::group::cargo build")
+		if in_ci() {
+			eprintln!("::group::cargo build");
 		}
 
 		self.build.run()?;
 
-		if super::in_ci() {
-			eprintln!("::endgroup::")
+		if in_ci() {
+			eprintln!("::endgroup::");
 		}
 
 		self.prepare_image()?;
 
-		let sh = crate::sh()?;
+		let sh = crate::loader::sh()?;
 		let target = self.build.target();
 		let qemu = target.qemu();
 		let qemu = env::var("QEMU").unwrap_or_else(|_| format!("qemu-system-{qemu}"));
@@ -84,7 +85,7 @@ impl Qemu {
 	}
 
 	fn prepare_image(&self) -> Result<()> {
-		let sh = crate::sh()?;
+		let sh = crate::loader::sh()?;
 
 		match self.build.target() {
 			Target::X86_64Uefi if self.esp => {
@@ -111,12 +112,12 @@ impl Qemu {
 
 				cmd!(
 					sh,
-					"mkimage -f xtask/src/ci/u-boot/boot.its target/boot/boot.scr"
+					"mkimage -f ../xtask/src/loader/ci/u-boot/boot.its target/boot/boot.scr"
 				)
 				.run()?;
 				cmd!(
 					sh,
-					"mkimage -E -f xtask/src/ci/u-boot/hermit.its target/boot/hermit.fit"
+					"mkimage -E -f ../xtask/src/loader/ci/u-boot/hermit.its target/boot/hermit.fit"
 				)
 				.run()?;
 			}
@@ -208,8 +209,11 @@ impl Qemu {
 					Target::X86_64Uefi if self.esp => {
 						use ovmf_prebuilt::{Arch, FileType, Prebuilt, Source};
 
-						let prebuilt = Prebuilt::fetch(Source::LATEST, "target/ovmf")
-							.expect("failed to update prebuilt");
+						let prebuilt = Prebuilt::fetch(
+							Source::LATEST,
+							crate::loader::root().join("target/ovmf"),
+						)
+						.expect("failed to update prebuilt");
 						let code = prebuilt.get_file(Arch::X64, FileType::Code);
 						let vars = prebuilt.get_file(Arch::X64, FileType::Vars);
 
@@ -229,8 +233,11 @@ impl Qemu {
 					Target::X86_64Uefi => {
 						use ovmf_prebuilt::{Arch, FileType, Prebuilt, Source};
 
-						let prebuilt = Prebuilt::fetch(Source::LATEST, "target/ovmf")
-							.expect("failed to update prebuilt");
+						let prebuilt = Prebuilt::fetch(
+							Source::LATEST,
+							crate::loader::root().join("target/ovmf"),
+						)
+						.expect("failed to update prebuilt");
 						let code = prebuilt.get_file(Arch::X64, FileType::Code);
 						let vars = prebuilt.get_file(Arch::X64, FileType::Vars);
 
