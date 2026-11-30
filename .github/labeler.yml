@@ -26,7 +26,7 @@ hermit-builtins:
 hermit-macro:
   - changed-files:
       - any-glob-to-any-file:
-          - "hermit-macro/**"
+          - "crates/hermit-macro/**"
 
 xtask:
   - changed-files:
