@@ -3,6 +3,8 @@ pub mod interrupts;
 #[cfg(feature = "kernel-stack")]
 pub mod kernel_stack;
 mod lscpu;
+#[cfg(any(target_os = "none", all(test, target_os = "linux")))]
+mod mem;
 #[cfg(all(not(feature = "pci"), feature = "virtio"))]
 pub mod mmio;
 #[cfg(feature = "pci")]
