@@ -1,15 +1,8 @@
 {
-    "rust-analyzer.cargo.buildScripts.overrideCommand": [
-        "cargo",
-        "check",
-        "--quiet",
-        "--workspace",
-        "--message-format=json",
-        "--keep-going",
-    ],
     // "rust-analyzer.cargo.target": "aarch64-unknown-none-softfloat",
     // "rust-analyzer.cargo.target": "riscv64gc-unknown-none-elf",
     "rust-analyzer.cargo.target": "x86_64-unknown-none",
+    "rust-analyzer.cargo.features": "all",
     "rust-analyzer.check.overrideCommand": [
         "cargo",
         "clippy",
@@ -20,9 +13,16 @@
         "--target=riscv64gc-unknown-none-elf",
         "--target=x86_64-unknown-none",
     ],
+    "rust-analyzer.check.extraEnv": {
+        "RUSTFLAGS": "--cfg rust_analyzer",
+    },
     "rust-analyzer.check.targets": [
         "aarch64-unknown-none-softfloat",
         "riscv64gc-unknown-none-elf",
         "x86_64-unknown-none",
+    ],
+    "rust-analyzer.linkedProjects": [
+        "Cargo.toml",
+        "loader/Cargo.toml",
     ],
 }
