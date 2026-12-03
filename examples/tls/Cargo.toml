@@ -1,10 +1,8 @@
 [package]
 name = "tls"
 edition = "2021"
-rust-version = "1.64"
 license = "Apache-2.0 OR ISC OR MIT"
 description = "Rustls+hyper integration for pure rust HTTPS"
-homepage = "https://github.com/rustls/hyper-rustls"
 repository = "https://github.com/rustls/hyper-rustls"
 documentation = "https://docs.rs/hyper-rustls/"
 
