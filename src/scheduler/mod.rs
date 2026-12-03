@@ -4,7 +4,6 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use alloc::sync::Arc;
-#[cfg(feature = "smp")]
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ptr;
@@ -29,6 +28,7 @@ use crate::arch::kernel::switch::switch_to_task;
 use crate::arch::kernel::switch::{switch_to_fpu_owner, switch_to_task};
 use crate::arch::kernel::{get_processor_count, interrupts};
 use crate::errno::Errno;
+use crate::executor::TaskNotify;
 use crate::fd::{Fd, RawFd};
 use crate::io;
 use crate::scheduler::task::*;
@@ -472,6 +472,23 @@ impl PerCoreScheduler {
 		&self,
 	) -> Arc<RwSpinLock<HashMap<RawFd, Arc<async_lock::RwLock<Fd>>, RandomState>>> {
 		without_interrupts(|| self.current_task.borrow().object_map.clone())
+	}
+
+	#[inline]
+	pub fn task_notify(&self) -> Arc<TaskNotify> {
+		without_interrupts(|| self.current_task.borrow().notify.clone())
+	}
+
+	/// Looks up the IO interfaces of several file descriptors at once.
+	pub fn get_objects(
+		&self,
+		fds: impl Iterator<Item = RawFd>,
+	) -> Vec<Option<Arc<async_lock::RwLock<Fd>>>> {
+		without_interrupts(|| {
+			let current_task = self.current_task.borrow();
+			let object_map = current_task.object_map.read();
+			fds.map(|fd| object_map.get(&fd).cloned()).collect()
+		})
 	}
 
 	/// Map a file descriptor to their IO interface and returns
