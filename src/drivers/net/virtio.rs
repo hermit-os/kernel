@@ -277,35 +277,9 @@ impl smoltcp::phy::TxToken for TxToken<'_> {
 			result
 		};
 
-		let mut header = Box::new_in(<Hdr as Default>::default(), DeviceAlloc);
-
-		let is_large_send = cfg_select! {
-			feature = "tcp" => token.meta.segmentation_offload_size.is_some(),
-			_ => false,
-		};
-
-		// If a checksum calculation by the host is necessary, we have to inform the host within the header
-		// see Virtio specification 5.1.6.2
-		if let Some((ip_header_len, csum_offset)) =
-			VirtioNetDriver::should_request_checksum(&token.checksums, &mut packet, is_large_send)
-		{
-			header.flags = HdrF::NEEDS_CSUM;
-			header.csum_start =
-				(u16::try_from(ETHERNET_HEADER_LEN).unwrap() + ip_header_len).into();
-			header.csum_offset = csum_offset.into();
-		}
-
-		#[cfg(feature = "tcp")]
-		if let Some(gso_size) = token.meta.segmentation_offload_size {
-			header.gso_type = match EthernetFrame::new_unchecked(&packet).ethertype() {
-				smoltcp::wire::EthernetProtocol::Ipv4 => virtio::net::HdrGso::Tcpv4.into(),
-				smoltcp::wire::EthernetProtocol::Ipv6 => virtio::net::HdrGso::Tcpv6.into(),
-				_ => unreachable!(
-					"We don't advertise segmentation offload support for any other protocol."
-				),
-			};
-			header.gso_size = gso_size.get().into();
-		}
+		let header = VirtioNetDriver::tx_offload_header(&token.checksums, &mut packet, token.meta)
+			.unwrap_or_default();
+		let header = Box::new_in(header, DeviceAlloc);
 
 		let buff_tkn = AvailBufferToken::new(
 			SmallVec::from_buf([BufferElem::Sized(header), BufferElem::Vector(packet)]),
@@ -727,66 +701,60 @@ impl VirtioNetDriver {
 		self.recv_vqs.enable_notifs();
 	}
 
-	/// If necessary, sets the TCP or UDP checksum field to the checksum of the
-	/// pseudo-header and returns the IP header length and the checksum offset.
-	/// Otherwise, returns None.
-	fn should_request_checksum<T: AsRef<[u8]> + AsMut<[u8]>>(
+	/// Seeds the transport checksum and describes the requested transmit offloads to the device.
+	fn tx_offload_header(
 		checksums: &ChecksumCapabilities,
-		frame: T,
-		is_large_send: bool,
-	) -> Option<(u16, u16)> {
+		frame: &mut [u8],
+		_meta: PacketMeta,
+	) -> Option<Hdr> {
 		if checksums.tcp.tx() && checksums.udp.tx() {
 			return None;
 		}
 
-		let ip_header_len: u16;
-		let protocol;
 		let mut ethernet_frame = EthernetFrame::new_unchecked(frame);
-		// We cannot use the `total_len` methods of the packet structures as they read the length
-		// fields in the headers, which may be set to 0 when the frame is to be segmented and the
-		// actual length does not fit into the 16 bits of the field.
-		let ip_packet_len = ethernet_frame.payload_mut().len();
-		let pseudo_header_checksum = match ethernet_frame.ethertype() {
+		let ethertype = ethernet_frame.ethertype();
+		let ip_bytes = ethernet_frame.payload_mut();
+
+		// Virtio specification 5.1.9.2 requires NEEDS_CSUM for GSO and a pseudo header seed for the
+		// submitted packet. smoltcp supplies an unpadded transmit buffer, so its transport bytes
+		// give the full length even when an oversized packet's IP length field is zero.
+		let transport_len =
+			|ip_header_len: usize| (ip_bytes.len() - ip_header_len).try_into().unwrap();
+
+		let checksum_offset = |protocol| -> Option<u16> {
+			match protocol {
+				IpProtocol::Tcp if !checksums.tcp.tx() => Some(16),
+				IpProtocol::Udp if !checksums.udp.tx() => Some(6),
+				_ => None,
+			}
+		};
+
+		let (ip_header_len, offset, seed, _gso_type) = match ethertype {
 			smoltcp::wire::EthernetProtocol::Ipv4 => {
-				let ip_packet = Ipv4Packet::new_unchecked(&*ethernet_frame.payload_mut());
-				ip_header_len = ip_packet.header_len().into();
-				protocol = ip_packet.next_header();
-				let length = if is_large_send {
-					// We don't know the packet's length, which will be determined by the device during segmentation.
-					// The VIRTIO specification does not specify how partial checksums should be handled for large
-					// sends, but excluding the length field is consistent with how
-					// [Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/offloading-the-segmentation-of-large-tcp-packets)
-					// and [Intel NICs](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf)
-					// handle this case.
-					0
-				} else {
-					(ip_packet.total_len() - ip_header_len).into()
-				};
-				smoltcp::wire::checksum::pseudo_header_v4(
-					&ip_packet.src_addr(),
-					&ip_packet.dst_addr(),
+				let ip = Ipv4Packet::new_unchecked(&*ip_bytes);
+				let protocol = ip.next_header();
+				let offset = checksum_offset(protocol)?;
+				let len = usize::from(ip.header_len());
+				let seed = smoltcp::wire::checksum::pseudo_header_v4(
+					&ip.src_addr(),
+					&ip.dst_addr(),
 					protocol,
-					length,
-				)
+					transport_len(len),
+				);
+				(len, offset, seed, virtio::net::HdrGso::Tcpv4)
 			}
 			smoltcp::wire::EthernetProtocol::Ipv6 => {
-				let ip_packet = Ipv6Packet::new_unchecked(&*ethernet_frame.payload_mut());
-				ip_header_len = ip_packet.header_len().try_into().expect(
-					"VIRTIO does not support IP headers that are longer than u16::MAX bytes.",
-				);
-				protocol = ip_packet.next_header();
-				let length = if is_large_send {
-					// Refer to the comment for the analogous conditional in the IPv4 case.
-					0
-				} else {
-					ip_packet.payload_len().into()
-				};
-				smoltcp::wire::checksum::pseudo_header_v6(
-					&ip_packet.src_addr(),
-					&ip_packet.dst_addr(),
+				let ip = Ipv6Packet::new_unchecked(&*ip_bytes);
+				let protocol = ip.next_header();
+				let offset = checksum_offset(protocol)?;
+				let len = ip.header_len();
+				let seed = smoltcp::wire::checksum::pseudo_header_v6(
+					&ip.src_addr(),
+					&ip.dst_addr(),
 					protocol,
-					length,
-				)
+					transport_len(len),
+				);
+				(len, offset, seed, virtio::net::HdrGso::Tcpv6)
 			}
 			// If the Ethernet protocol is not one of these two above, for which we know there may be a checksum field,
 			// we default to not asking for checksum, as otherwise the frame will be corrupted by the device trying
@@ -794,21 +762,27 @@ impl VirtioNetDriver {
 			_ => return None,
 		};
 
-		let ip_payload = &mut ethernet_frame.payload_mut()[ip_header_len.into()..ip_packet_len];
-		// Like the Ethernet protocol check, we check for IP protocols for which we know the location of the checksum field.
-		let csum_offset = if protocol == IpProtocol::Tcp && !checksums.tcp.tx() {
-			let mut tcp_packet = TcpPacket::new_unchecked(ip_payload);
-			tcp_packet.set_checksum(pseudo_header_checksum);
-			16
-		} else if protocol == IpProtocol::Udp && !checksums.udp.tx() {
-			let mut udp_packet = UdpPacket::new_unchecked(ip_payload);
-			udp_packet.set_checksum(pseudo_header_checksum);
-			6
-		} else {
-			return None;
+		let start = ip_header_len + usize::from(offset);
+		ip_bytes[start..start + 2].copy_from_slice(&seed.to_be_bytes());
+		let ip_header_len = u16::try_from(ip_header_len)
+			.expect("VIRTIO does not support IP headers that are longer than u16::MAX bytes.");
+		let header = Hdr {
+			flags: HdrF::NEEDS_CSUM,
+			csum_start: (u16::try_from(ETHERNET_HEADER_LEN).unwrap() + ip_header_len).into(),
+			csum_offset: offset.into(),
+			..Hdr::default()
 		};
 
-		Some((ip_header_len, csum_offset))
+		#[cfg(feature = "tcp")]
+		if let Some(size) = _meta.segmentation_offload_size {
+			return Some(Hdr {
+				gso_type: _gso_type.into(),
+				gso_size: size.get().into(),
+				..header
+			});
+		}
+
+		Some(header)
 	}
 
 	fn free_up_send_capacity(&mut self) {
