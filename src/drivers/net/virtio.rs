@@ -705,7 +705,7 @@ impl VirtioNetDriver {
 	fn tx_offload_header(
 		checksums: &ChecksumCapabilities,
 		frame: &mut [u8],
-		_meta: PacketMeta,
+		#[cfg_attr(not(feature = "tcp"), expect(unused_variables))] meta: PacketMeta,
 	) -> Option<Hdr> {
 		if checksums.tcp.tx() && checksums.udp.tx() {
 			return None;
@@ -729,7 +729,8 @@ impl VirtioNetDriver {
 			}
 		};
 
-		let (ip_header_len, offset, seed, _gso_type) = match ethertype {
+		#[cfg_attr(not(feature = "tcp"), expect(unused_variables))]
+		let (ip_header_len, offset, seed, gso_type) = match ethertype {
 			smoltcp::wire::EthernetProtocol::Ipv4 => {
 				let ip = Ipv4Packet::new_unchecked(&*ip_bytes);
 				let protocol = ip.next_header();
@@ -774,9 +775,9 @@ impl VirtioNetDriver {
 		};
 
 		#[cfg(feature = "tcp")]
-		if let Some(size) = _meta.segmentation_offload_size {
+		if let Some(size) = meta.segmentation_offload_size {
 			return Some(Hdr {
-				gso_type: _gso_type.into(),
+				gso_type: gso_type.into(),
 				gso_size: size.get().into(),
 				..header
 			});
