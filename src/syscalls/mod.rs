@@ -399,7 +399,14 @@ pub unsafe extern "C" fn sys_readv(fd: RawFd, iov: *const iovec, iovcnt: usize) 
 		let buf = unsafe { slice::from_raw_parts_mut(iov_base, iovec_buf.iov_len) };
 		let buf = init_buf::init_buf(buf);
 
-		let len = fd::read(fd, buf).map_or_else(
+		// Only the first read may block. Once we have data, we must not wait
+		// for more, but return what we have, like a single `read` would.
+		let result = if read_bytes > 0 {
+			fd::try_read(fd, buf)
+		} else {
+			fd::read(fd, buf)
+		};
+		let len = result.map_or_else(
 			|e| isize::try_from(-i32::from(e)).unwrap(),
 			|v| v.try_into().unwrap(),
 		);

@@ -473,6 +473,25 @@ pub(crate) fn read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
 	block_on(async { obj.read().await.read(buf).await }, None)
 }
 
+/// Like [`read`], but returns [`Errno::Again`] instead of blocking
+/// if no data is available right away.
+pub(crate) fn try_read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+	let obj = get_object(fd)?;
+
+	if buf.is_empty() {
+		return Ok(0);
+	}
+
+	block_on(
+		async { obj.read().await.read(buf).await },
+		Some(Duration::ZERO),
+	)
+	.map_err(|err| match err {
+		Errno::Time => Errno::Again,
+		err => err,
+	})
+}
+
 /// Flushes a file to the storage it lives on.
 pub(crate) fn fsync(fd: RawFd) -> io::Result<()> {
 	let obj = get_object(fd)?;
