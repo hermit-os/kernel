@@ -55,7 +55,7 @@ where
 {
 	fn default() -> Self {
 		let mem = {
-			const SIZE: usize = 4 * 1024;
+			const SIZE: usize = 16 * 1024;
 			const BYTE: MaybeUninit<u8> = MaybeUninit::uninit();
 			take_static! {
 				/// The actual memory of the bootstrap allocator.

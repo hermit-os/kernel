@@ -4,6 +4,8 @@ use pci_types::{ConfigRegionAccess, PciAddress, PciHeader};
 use x86_64::instructions::port::Port;
 
 use crate::drivers::pci::{PCI_DEVICES, PciDevice};
+#[cfg(feature = "hermit-entry")]
+use crate::env::{FdtStartInfo, start_info};
 
 const PCI_MAX_BUS_NUMBER: u8 = 32;
 const PCI_CONFIG_ADDRESS_ENABLE: u32 = 1 << 31;
@@ -92,11 +94,20 @@ pub(crate) fn init() {
 		return;
 	}
 
+	#[cfg(feature = "hermit-entry")]
+	if let Some(fdt) = start_info().fdt()
+		&& crate::drivers::pci::detect_from_fdt(&fdt)
+	{
+		info!("Initialized PCI from FDT");
+		return;
+	}
+
 	// For Hermit, we currently limit scanning to the first 32 buses.
 	scan_bus(
 		0..PCI_MAX_BUS_NUMBER,
 		PciConfigRegion::Pci(LegacyPciConfigRegion::new()),
 	);
+
 	info!("Initialized PCI");
 }
 
