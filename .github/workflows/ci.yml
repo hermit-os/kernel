@@ -149,8 +149,7 @@ jobs:
       - name: Macro unit tests
         run: cargo test --package hermit-macro
       - name: Build loader
-        run: cargo xtask build --target x86_64-multiboot --release
-        working-directory: loader
+        run: cargo xtask loader build --target x86_64-multiboot --release
       - run: rustup target add x86_64-unknown-none
       - name: Integration tests
         run: cargo test --tests --no-fail-fast --target x86_64-unknown-none -- --bootloader_path=loader/target/release/hermit-loader-x86_64-multiboot
@@ -184,20 +183,16 @@ jobs:
             packages: qemu-system-x86-hwe uftrace
             qemu_flags: --accel --sudo
             rs_flags: --features hermit/loader
-            loader_targets: x86_64-multiboot x86_64-uefi x86_64-linux
           - arch: aarch64
             packages: qemu-system-arm-hwe
-            loader_targets: aarch64-elf
             rs_flags: --features hermit/loader,hermit/semihosting
           # FIXME: enable semihosting once it works with QEMU
           # See https://github.com/taiki-e/semihosting/issues/18.
           - arch: aarch64_be
             packages: qemu-system-arm-hwe
             rs_flags: --features hermit/loader
-            loader_targets: aarch64_be-elf
           - arch: riscv64
             packages: qemu-system-riscv-hwe
-            loader_targets: riscv64-sbi
             rs_flags: --features hermit/loader,hermit/semihosting
 
     steps:
@@ -209,13 +204,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: mkroening/rust-toolchain-toml@main
       - run: rustup target add wasm32-wasip1
-      - name: Build loader
-        run: |
-          for target in ${{ matrix.loader_targets }}; do
-            cargo xtask build --target "$target" --release
-          done
-          cp target/release/hermit-loader-* ..
-        working-directory: loader
       - name: Install Firecracker
         run: |
           gh release download --repo firecracker-microvm/firecracker v1.12.0 --pattern "firecracker-*-${{ matrix.arch }}.tgz"

@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::Args;
 use xshell::cmd;
 
-use crate::build::Build;
+use crate::loader::build::Build;
 
 /// Run hermit-rs images on Firecracker.
 #[derive(Args)]
@@ -25,7 +25,7 @@ impl Firecracker {
 	pub fn run(self) -> Result<()> {
 		self.build.run()?;
 
-		let sh = crate::sh()?;
+		let sh = crate::loader::sh()?;
 
 		let config = format!(
 			include_str!("firecracker_vm_config.json"),

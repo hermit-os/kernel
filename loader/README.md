@@ -15,14 +15,16 @@ You can download prebuilt OVMF images from [rust-osdev/ovmf-prebuilt](https://gi
 
 ## Building
 
+From the repository root:
+
 ```bash
-cargo xtask build --target <TARGET> --release
+cargo xtask loader build --target <TARGET> --release
 ```
 
 With `<TARGET>` being either `x86_64-linux`, `x86_64-multiboot`, `x86_64-uefi`, `aarch64-elf`, `aarch64-linux`, `aarch64_be-elf`, or `riscv64-sbi`.
 The `aarch64_be-elf` target requires a nightly toolchain with the `rust-src` component.
 
-Afterward, the loader is located in `target/release`.
+Afterwards, the loader is located in `loader/target/release`.
 
 ## Running
 

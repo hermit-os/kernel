@@ -6,10 +6,11 @@ use anyhow::Result;
 use clap::Args;
 use xshell::cmd;
 
-use crate::artifact::{Artifact, CmdExt};
-use crate::target::Target;
+use crate::loader;
+use crate::loader::artifact::{Artifact, CmdExt};
+use crate::loader::target::Target;
 
-/// Build the kernel.
+/// Build the loader.
 #[derive(Args)]
 pub struct Build {
 	#[command(flatten)]
@@ -20,7 +21,7 @@ impl Build {
 	pub fn run(&self) -> Result<()> {
 		self.artifact.target.install()?;
 
-		let sh = crate::sh()?;
+		let sh = loader::sh()?;
 
 		eprintln!("Building loader");
 		cmd!(sh, "cargo build")
