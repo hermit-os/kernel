@@ -140,7 +140,7 @@ impl ObjectInterface for Socket {
 							return Poll::Ready(Ok(ret));
 						}
 					}
-					tcp::State::FinWait1 | tcp::State::FinWait2 | tcp::State::TimeWait => {
+					tcp::State::TimeWait => {
 						return Poll::Ready(Ok(PollEvent::POLLHUP));
 					}
 					tcp::State::Listen => {
@@ -160,7 +160,10 @@ impl ObjectInterface for Socket {
 							);
 						}
 
-						if socket.can_send() {
+						// After `shutdown(SHUT_WR)`, a write fails right away instead of blocking.
+						if socket.can_send()
+							|| matches!(socket.state(), tcp::State::FinWait1 | tcp::State::FinWait2)
+						{
 							available.insert(
 								PollEvent::POLLOUT | PollEvent::POLLWRNORM | PollEvent::POLLWRBAND,
 							);
@@ -198,16 +201,19 @@ impl ObjectInterface for Socket {
 				let state = socket.state();
 				match state {
 					tcp::State::Closed => Poll::Ready(Ok(0)),
-					tcp::State::FinWait1
-					| tcp::State::FinWait2
-					| tcp::State::Listen
-					| tcp::State::TimeWait => Poll::Ready(Err(Errno::Io)),
+					tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
 					_ => {
 						if socket.can_recv() {
 							Poll::Ready(socket.recv_slice(buf).map_err(|_| Errno::Io))
-						} else if state == tcp::State::CloseWait {
-							// The local end-point has received a connection termination request
-							// and not data are in the receive buffer => return 0 to close the connection
+						} else if matches!(
+							state,
+							tcp::State::CloseWait
+								| tcp::State::Closing
+								| tcp::State::LastAck
+								| tcp::State::TimeWait
+						) {
+							// The peer has closed its sending half and no data are left
+							// in the receive buffer => return 0 to signal EOF
 							Poll::Ready(Ok(0))
 						} else if self.is_nonblocking {
 							Poll::Ready(Err(Errno::Again))
@@ -485,9 +491,15 @@ impl ObjectInterface for Socket {
 
 	async fn shutdown(&self, how: i32) -> io::Result<()> {
 		match how {
-			SHUT_RD /* Read  */ |
-			SHUT_WR /* Write */ |
-			SHUT_RDWR /* Both */ => Ok(()),
+			SHUT_RD /* Read  */ => Ok(()),
+			SHUT_WR /* Write */ | SHUT_RDWR /* Both */ => {
+				// Send a FIN, so that the peer sees EOF. smoltcp keeps the
+				// receive half open (FIN-WAIT-1/2), so we can still read the reply.
+				if !self.is_listen {
+					self.with(|socket| socket.close());
+				}
+				Ok(())
+			}
 			_ => Err(Errno::Inval),
 		}
 	}
