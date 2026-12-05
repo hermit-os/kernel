@@ -456,6 +456,8 @@ fn map_err(err: hadris_fat::error::Error) -> Errno {
 		Error::NotAFile => Errno::Isdir,
 		Error::NoFreeSpace => Errno::Nospc,
 		Error::InvalidPath | Error::InvalidShortFilename => Errno::Inval,
+		Error::AlreadyExists => Errno::Exist,
+		Error::DirectoryNotEmpty => Errno::Notempty,
 		_ => Errno::Io,
 	}
 }
@@ -941,9 +943,26 @@ impl ObjectInterface for VfatFileHandle {
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
-
+		self.state.lock().await.reader = None;
 		modified();
-		volume.truncate(&entry, size).await.map_err(map_err)
+
+		let old_len = usize::try_from(entry.len()).map_err(|_| Errno::Fbig)?;
+		if size <= old_len {
+			return volume.truncate(&entry, size).await.map_err(map_err);
+		}
+
+		// `hadris-fat` only shrinks files, so a larger size is filled with zeros.
+		let zeros = vec![0; usize::min(size - old_len, 0x10000)];
+		let mut remaining = size - old_len;
+		let mut writer = FileWriter::new_append(&volume, &entry)
+			.await
+			.map_err(map_err)?;
+		while remaining > 0 {
+			let n = usize::min(remaining, zeros.len());
+			writer.write(&zeros[..n]).await.map_err(map_err)?;
+			remaining -= n;
+		}
+		writer.finish().await.map_err(map_err)
 	}
 
 	async fn isatty(&self) -> io::Result<bool> {
