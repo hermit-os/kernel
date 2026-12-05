@@ -214,6 +214,13 @@ pub fn init() {
 }
 
 /// Returns the current time in microseconds since UNIX epoch.
+#[cfg(not(all(test, not(target_os = "none"))))]
 pub fn now_micros() -> u64 {
 	*BOOT_TIME.get().unwrap() + processor::get_timer_ticks()
+}
+
+/// The boot time is unknown in host tests.
+#[cfg(all(test, not(target_os = "none")))]
+pub fn now_micros() -> u64 {
+	0
 }
