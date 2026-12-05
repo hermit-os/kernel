@@ -560,8 +560,14 @@ impl VfsNode for MemDirectory {
 		block_on(
 			async {
 				let (component, rest) = path.split_once("/").unwrap_or((path, ""));
+				if component.is_empty() {
+					return Err(Errno::Noent);
+				}
 
 				if let Some(directory) = self.inner.read().await.get(component) {
+					if rest.is_empty() {
+						return Err(Errno::Exist);
+					}
 					return directory.traverse_mkdir(rest, mode);
 				}
 
@@ -596,6 +602,10 @@ impl VfsNode for MemDirectory {
 				if obj.get_kind() != NodeKind::Directory {
 					guard.insert(component.to_owned(), obj);
 					return Err(Errno::Notdir);
+				}
+				if !obj.traverse_readdir("")?.is_empty() {
+					guard.insert(component.to_owned(), obj);
+					return Err(Errno::Notempty);
 				}
 
 				Ok(())
@@ -760,5 +770,65 @@ impl VfsNode for MemDirectory {
 			},
 			None,
 		)
+	}
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	const MODE: AccessPermission = AccessPermission::from_bits_retain(0o777);
+
+	fn root() -> MemDirectory {
+		MemDirectory::new(MODE)
+	}
+
+	fn names(entries: &[DirectoryEntry]) -> Vec<&str> {
+		entries.iter().map(|entry| entry.name.as_str()).collect()
+	}
+
+	#[test]
+	fn mkdir_existing_fails() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+		assert_eq!(root.traverse_mkdir("a", MODE), Err(Errno::Exist));
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["a"]);
+		assert!(root.traverse_readdir("a").unwrap().is_empty());
+	}
+
+	#[test]
+	fn mkdir_nested_existing_fails() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+		assert!(root.traverse_mkdir("a/b", MODE).is_ok());
+		assert_eq!(root.traverse_mkdir("a/b", MODE), Err(Errno::Exist));
+		assert_eq!(names(&root.traverse_readdir("a").unwrap()), ["b"]);
+	}
+
+	#[test]
+	fn mkdir_empty_path_fails() {
+		let root = root();
+		assert_eq!(root.traverse_mkdir("", MODE), Err(Errno::Noent));
+	}
+
+	#[test]
+	fn rmdir_notempty_fails() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+		assert!(root.traverse_mkdir("a/b", MODE).is_ok());
+
+		assert_eq!(root.traverse_rmdir("a"), Err(Errno::Notempty));
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["a"]);
+		assert_eq!(names(&root.traverse_readdir("a").unwrap()), ["b"]);
+
+		assert!(root.traverse_rmdir("a/b").is_ok());
+		assert!(root.traverse_rmdir("a").is_ok());
+		assert!(root.traverse_readdir("").unwrap().is_empty());
+	}
+
+	#[test]
+	fn rmdir_missing_fails() {
+		let root = root();
+		assert_eq!(root.traverse_rmdir("a"), Err(Errno::Noent));
 	}
 }
