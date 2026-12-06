@@ -385,12 +385,16 @@ impl ObjectInterface for MemDirectoryInterface {
 	) -> io::Result<usize> {
 		let mut buf_offset: usize = 0;
 		let mut read_idx = self.read_idx.lock().await;
-		for name in self.inner.read().await.keys().skip(*read_idx) {
+		for (name, node) in self.inner.read().await.iter().skip(*read_idx) {
+			let d_type = match node.get_kind() {
+				NodeKind::File => FileType::RegularFile,
+				NodeKind::Directory => FileType::Directory,
+			};
 			let Some(next_dirent) = format.write_entry(
 				buf,
 				buf_offset,
 				1, // TODO: we don't have inodes in the mem filesystem. Maybe this could lead to problems
-				FileType::Unknown, // TODO: Proper filetype
+				d_type,
 				name.as_bytes(),
 			) else {
 				if buf_offset == 0 {

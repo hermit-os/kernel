@@ -587,14 +587,19 @@ fn file_attr(size: u64, kind: NodeKind) -> FileAttr {
 async fn readdir_at(
 	volume: &FatVolume<FatStream>,
 	path: String,
-) -> io::Result<Vec<DirectoryEntry>> {
+) -> io::Result<Vec<(DirectoryEntry, FileType)>> {
 	let dir = resolve_dir(volume, &path).await?;
 
 	let mut result = Vec::new();
 	let mut entries = dir.entries();
 	while let Some(entry) = entries.next_entry().await {
 		let entry = entry.map_err(map_err)?;
-		result.push(DirectoryEntry::new(entry.name().into_owned()));
+		let file_type = if entry.as_entry().is_some_and(FileEntry::is_directory) {
+			FileType::Directory
+		} else {
+			FileType::RegularFile
+		};
+		result.push((DirectoryEntry::new(entry.name().into_owned()), file_type));
 	}
 
 	Ok(result)
@@ -635,7 +640,8 @@ impl VfsNode for VfatDirectory {
 			async {
 				let volume = volume().await?;
 
-				readdir_at(&volume, path).await
+				let entries = readdir_at(&volume, path).await?;
+				Ok(entries.into_iter().map(|(entry, _)| entry).collect())
 			},
 			None,
 		)
@@ -986,9 +992,9 @@ impl ObjectInterface for VfatDirectoryHandle {
 		let mut next = self.next.lock().await;
 		let mut offset = 0;
 
-		while let Some(entry) = entries.get(*next) {
+		while let Some((entry, file_type)) = entries.get(*next) {
 			let Some(next_offset) =
-				format.write_entry(buf, offset, 0, FileType::Unknown, entry.name.as_bytes())
+				format.write_entry(buf, offset, 0, *file_type, entry.name.as_bytes())
 			else {
 				if offset == 0 {
 					return Err(Errno::Inval);
