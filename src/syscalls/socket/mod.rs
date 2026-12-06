@@ -533,7 +533,7 @@ pub unsafe extern "C" fn sys_getaddrbyname(
 	use smoltcp::wire::DnsQueryType;
 
 	use crate::executor::block_on;
-	use crate::executor::network::get_query_result;
+	use crate::executor::network::{get_query_result, start_dns_query};
 
 	if len != size_of::<in_addr>() && len != size_of::<in6_addr>() {
 		return -i32::from(Errno::Inval);
@@ -555,20 +555,19 @@ pub unsafe extern "C" fn sys_getaddrbyname(
 	};
 	let name = name.to_owned();
 
-	let query = {
-		let mut guard = NIC.lock();
-		let nic = guard.as_nic_mut().unwrap();
-		let query = nic.start_query(&name, query_type).unwrap();
-		nic.poll_common(crate::executor::network::now());
-
-		query
+	let query = match start_dns_query(&name, query_type) {
+		Ok(query) => query,
+		Err(e) => return -i32::from(e),
 	};
 
 	match block_on(get_query_result(query), None) {
 		Ok(addr_vec) => {
+			let Some(addr) = addr_vec.first() else {
+				return -i32::from(Errno::Noent);
+			};
 			let slice = unsafe { slice::from_raw_parts_mut(inaddr, len) };
 
-			match addr_vec[0] {
+			match addr {
 				IpAddress::Ipv4(ipv4_addr) => slice.copy_from_slice(&ipv4_addr.octets()),
 				IpAddress::Ipv6(ipv6_addr) => slice.copy_from_slice(&ipv6_addr.octets()),
 			}
