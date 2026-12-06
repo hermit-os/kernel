@@ -715,6 +715,58 @@ impl VfsNode for VfatDirectory {
 		)
 	}
 
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		let old_full = join(&self.prefix, old);
+		let new_full = join(&self.prefix, new);
+		let name = new_full.rsplit('/').next().unwrap_or_default().to_string();
+
+		block_on(
+			async {
+				let volume = volume().await?;
+
+				let source = resolve(&volume, &old_full)
+					.await?
+					.1
+					.ok_or(if is_root(&old_full) {
+						Errno::Busy
+					} else {
+						Errno::Noent
+					})?;
+				if (old.ends_with('/') || new.ends_with('/')) && !source.is_directory() {
+					return Err(Errno::Notdir);
+				}
+				if old_full == new_full {
+					return Ok(());
+				}
+				if is_root(&new_full) {
+					return Err(Errno::Busy);
+				}
+
+				let (parent, target) = resolve(&volume, &new_full).await?;
+				// FAT names are case-insensitive, so the target may be the source itself.
+				if let Some(target) = target
+					&& !old_full.eq_ignore_ascii_case(&new_full)
+				{
+					match (source.is_directory(), target.is_directory()) {
+						(false, true) => return Err(Errno::Isdir),
+						(true, false) => return Err(Errno::Notdir),
+						_ => {}
+					}
+					modified();
+					volume.delete(&target).await.map_err(map_err)?;
+				}
+
+				modified();
+				volume
+					.rename(&source, &parent, &name)
+					.await
+					.map_err(map_err)?;
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn traverse_unlink(&self, path: &str) -> io::Result<()> {
 		block_on(
 			async {
