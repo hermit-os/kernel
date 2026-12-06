@@ -14,7 +14,7 @@ use hadris_fat::r#async::{
 };
 use hadris_fat::time::{FatDateTime, TimeProvider};
 use hermit_sync::OnceCell;
-use time::OffsetDateTime;
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 #[cfg(not(feature = "pci"))]
 use crate::arch::kernel::mmio::get_block_driver;
@@ -27,7 +27,7 @@ use crate::fd::{AccessPermission, Fd, ObjectInterface, OpenOption};
 use crate::fs::{self, DirectoryEntry, FileAttr, FileType, NodeKind, SeekWhence, VfsNode};
 use crate::io;
 use crate::syscalls::DirentFormat;
-use crate::time::SystemTime;
+use crate::time::{SystemTime, timespec};
 
 /// Number of sectors `FatStream` keeps in memory.
 ///
@@ -396,26 +396,64 @@ impl FatTimeProvider {
 impl TimeProvider for FatTimeProvider {
 	fn now(&self) -> FatDateTime {
 		let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-		let Ok(now) = OffsetDateTime::from_unix_timestamp_nanos(now.as_nanos().cast_signed())
-		else {
-			return FatDateTime::EPOCH;
-		};
+		fat_date_time(now.as_nanos().cast_signed())
+	}
+}
 
-		let mut date_time = FatDateTime::new(
-			u16::try_from(now.year()).unwrap_or(1980),
-			now.month() as u8,
-			now.day(),
-			now.hour(),
-			now.minute(),
-			now.second(),
-		);
+/// Converts nanoseconds since the Unix epoch, interpreted as UTC, to a FAT time stamp.
+fn fat_date_time(nanos: i128) -> FatDateTime {
+	let Ok(now) = OffsetDateTime::from_unix_timestamp_nanos(nanos) else {
+		return FatDateTime::EPOCH;
+	};
 
-		// `time_tenth` holds the odd second and the 10 ms units.
-		date_time.time_tenth =
-			u8::try_from((u16::from(now.second() % 2) * 100 + now.millisecond() / 10).min(199))
-				.unwrap();
+	let mut date_time = FatDateTime::new(
+		u16::try_from(now.year()).unwrap_or(1980),
+		now.month() as u8,
+		now.day(),
+		now.hour(),
+		now.minute(),
+		now.second(),
+	);
 
-		date_time
+	// `time_tenth` holds the odd second and the 10 ms units.
+	date_time.time_tenth =
+		u8::try_from((u16::from(now.second() % 2) * 100 + now.millisecond() / 10).min(199))
+			.unwrap();
+
+	date_time
+}
+
+fn fat_date_time_from_timespec(time: timespec) -> FatDateTime {
+	fat_date_time(i128::from(time.tv_sec) * 1_000_000_000 + i128::from(time.tv_nsec))
+}
+
+/// Converts a FAT time stamp, interpreted as UTC, to a `timespec`.
+fn timespec_from_fat(date_time: FatDateTime) -> timespec {
+	let (date, time, tenth) = date_time.to_raw();
+	let Ok(month) = Month::try_from(u8::try_from((date >> 5) & 0xf).unwrap()) else {
+		return timespec::default();
+	};
+	let Ok(date) = Date::from_calendar_date(
+		1980 + i32::from(date >> 9),
+		month,
+		u8::try_from(date & 0x1f).unwrap(),
+	) else {
+		return timespec::default();
+	};
+	let Ok(time) = Time::from_hms(
+		u8::try_from(time >> 11).unwrap(),
+		u8::try_from((time >> 5) & 0x3f).unwrap(),
+		u8::try_from((time & 0x1f) * 2).unwrap(),
+	) else {
+		return timespec::default();
+	};
+
+	let seconds = PrimitiveDateTime::new(date, time)
+		.assume_utc()
+		.unix_timestamp();
+	timespec {
+		tv_sec: seconds + i64::from(tenth / 100),
+		tv_nsec: i32::from(tenth % 100) * 10_000_000,
 	}
 }
 
@@ -456,6 +494,8 @@ fn map_err(err: hadris_fat::error::Error) -> Errno {
 		Error::NotAFile => Errno::Isdir,
 		Error::NoFreeSpace => Errno::Nospc,
 		Error::InvalidPath | Error::InvalidShortFilename => Errno::Inval,
+		Error::AlreadyExists => Errno::Exist,
+		Error::DirectoryNotEmpty => Errno::Notempty,
 		_ => Errno::Io,
 	}
 }
@@ -583,6 +623,26 @@ fn file_attr(size: u64, kind: NodeKind) -> FileAttr {
 	}
 }
 
+/// Builds the `FileAttr` of `entry`, including its time stamps.
+///
+/// FAT stores only the date of the last access and no status change time,
+/// for which the modification time is used.
+fn entry_attr(entry: &FileEntry) -> FileAttr {
+	let (size, kind) = if entry.is_directory() {
+		(0, NodeKind::Directory)
+	} else {
+		(entry.len(), NodeKind::File)
+	};
+	let mtime = timespec_from_fat(entry.modified());
+
+	FileAttr {
+		st_atim: timespec_from_fat(FatDateTime::from_raw(entry.accessed_date(), 0, 0)),
+		st_mtim: mtime,
+		st_ctim: mtime,
+		..file_attr(size, kind)
+	}
+}
+
 /// Lists the entries of the directory at `path`, relative to the FAT root.
 async fn readdir_at(
 	volume: &FatVolume<FatStream>,
@@ -657,11 +717,7 @@ impl VfsNode for VfatDirectory {
 					};
 				};
 
-				if entry.is_directory() {
-					Ok(file_attr(0, NodeKind::Directory))
-				} else {
-					Ok(file_attr(entry.len(), NodeKind::File))
-				}
+				Ok(entry_attr(&entry))
 			},
 			None,
 		)
@@ -708,6 +764,58 @@ impl VfsNode for VfatDirectory {
 
 				modified();
 				volume.delete(&entry).await.map_err(map_err)
+			},
+			None,
+		)
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		let old_full = join(&self.prefix, old);
+		let new_full = join(&self.prefix, new);
+		let name = new_full.rsplit('/').next().unwrap_or_default().to_string();
+
+		block_on(
+			async {
+				let volume = volume().await?;
+
+				let source = resolve(&volume, &old_full)
+					.await?
+					.1
+					.ok_or(if is_root(&old_full) {
+						Errno::Busy
+					} else {
+						Errno::Noent
+					})?;
+				if (old.ends_with('/') || new.ends_with('/')) && !source.is_directory() {
+					return Err(Errno::Notdir);
+				}
+				if old_full == new_full {
+					return Ok(());
+				}
+				if is_root(&new_full) {
+					return Err(Errno::Busy);
+				}
+
+				let (parent, target) = resolve(&volume, &new_full).await?;
+				// FAT names are case-insensitive, so the target may be the source itself.
+				if let Some(target) = target
+					&& !old_full.eq_ignore_ascii_case(&new_full)
+				{
+					match (source.is_directory(), target.is_directory()) {
+						(false, true) => return Err(Errno::Isdir),
+						(true, false) => return Err(Errno::Notdir),
+						_ => {}
+					}
+					modified();
+					volume.delete(&target).await.map_err(map_err)?;
+				}
+
+				modified();
+				volume
+					.rename(&source, &parent, &name)
+					.await
+					.map_err(map_err)?;
+				Ok(())
 			},
 			None,
 		)
@@ -935,15 +1043,49 @@ impl ObjectInterface for VfatFileHandle {
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
 
-		Ok(file_attr(entry.len(), NodeKind::File))
+		Ok(entry_attr(&entry))
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let volume = volume().await?;
+		let entry = resolve_file(&volume, &self.path).await?;
+		self.state.lock().await.reader = None;
+		modified();
+
+		// Without explicit times, `finish` would stamp the current time.
+		let mut writer = FileWriter::new_append(&volume, &entry)
+			.await
+			.map_err(map_err)?;
+		writer.set_modified(mtime.map_or(entry.modified(), fat_date_time_from_timespec));
+		writer.set_accessed(atime.map_or(entry.accessed_date(), |atime| {
+			fat_date_time_from_timespec(atime).date
+		}));
+		writer.finish().await.map_err(map_err)
 	}
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
-
+		self.state.lock().await.reader = None;
 		modified();
-		volume.truncate(&entry, size).await.map_err(map_err)
+
+		let old_len = usize::try_from(entry.len()).map_err(|_| Errno::Fbig)?;
+		if size <= old_len {
+			return volume.truncate(&entry, size).await.map_err(map_err);
+		}
+
+		// `hadris-fat` only shrinks files, so a larger size is filled with zeros.
+		let zeros = vec![0; usize::min(size - old_len, 0x10000)];
+		let mut remaining = size - old_len;
+		let mut writer = FileWriter::new_append(&volume, &entry)
+			.await
+			.map_err(map_err)?;
+		while remaining > 0 {
+			let n = usize::min(remaining, zeros.len());
+			writer.write(&zeros[..n]).await.map_err(map_err)?;
+			remaining -= n;
+		}
+		writer.finish().await.map_err(map_err)
 	}
 
 	async fn isatty(&self) -> io::Result<bool> {
@@ -1031,4 +1173,52 @@ pub(crate) fn sync() -> io::Result<()> {
 		},
 		None,
 	)
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	fn ts(tv_sec: i64, tv_nsec: i32) -> timespec {
+		timespec { tv_sec, tv_nsec }
+	}
+
+	fn pair(t: timespec) -> (i64, i32) {
+		(t.tv_sec, t.tv_nsec)
+	}
+
+	#[test]
+	fn fat_round_trip() {
+		let fat = fat_date_time_from_timespec(ts(1_700_000_000, 0));
+		assert_eq!(pair(timespec_from_fat(fat)), (1_700_000_000, 0));
+	}
+
+	#[test]
+	fn fat_odd_second_and_millis() {
+		let fat = fat_date_time_from_timespec(ts(1_700_000_001, 250_000_000));
+		assert_eq!(fat.time_tenth, 125);
+		assert_eq!(pair(timespec_from_fat(fat)), (1_700_000_001, 250_000_000));
+	}
+
+	#[test]
+	fn fat_epoch() {
+		assert_eq!(
+			pair(timespec_from_fat(FatDateTime::EPOCH)),
+			(315_532_800, 0)
+		);
+	}
+
+	#[test]
+	fn fat_before_epoch_clamps() {
+		let (date, _, _) = fat_date_time_from_timespec(ts(0, 0)).to_raw();
+		assert_eq!(date >> 9, 0);
+	}
+
+	#[test]
+	fn fat_invalid_date() {
+		assert_eq!(
+			pair(timespec_from_fat(FatDateTime::from_raw(0, 0, 0))),
+			(0, 0)
+		);
+	}
 }
