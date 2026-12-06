@@ -18,6 +18,18 @@ use crate::syscalls::DirentFormat;
 use crate::time::timespec;
 use crate::{arch, io};
 
+/// Sets the given times and updates the status change time.
+fn set_times(attr: &mut FileAttr, atime: Option<timespec>, mtime: Option<timespec>) {
+	if let Some(atime) = atime {
+		attr.st_atim = atime;
+	}
+	if let Some(mtime) = mtime {
+		attr.st_mtim = mtime;
+	}
+	let microseconds = arch::kernel::systemtime::now_micros();
+	attr.st_ctim = timespec::from_usec(microseconds as i64);
+}
+
 #[derive(Debug)]
 pub(crate) struct RomFileInner {
 	pub data: &'static [u8],
@@ -101,6 +113,12 @@ impl ObjectInterface for RomFileInterface {
 
 	async fn fstat(&self) -> io::Result<FileAttr> {
 		Ok(*self.inner.attr.read().await)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let mut attr = self.inner.attr.write().await;
+		set_times(&mut attr, atime, mtime);
+		Ok(())
 	}
 }
 
@@ -222,6 +240,11 @@ impl ObjectInterface for RamFileInterface {
 	async fn fstat(&self) -> io::Result<FileAttr> {
 		let guard = self.inner.read().await;
 		Ok(guard.attr)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		set_times(&mut self.inner.write().await.attr, atime, mtime);
+		Ok(())
 	}
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
@@ -365,13 +388,18 @@ impl RamFile {
 pub struct MemDirectoryInterface {
 	/// Directory entries
 	inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
+	attr: Arc<RwLock<FileAttr>>,
 	read_idx: Mutex<usize>,
 }
 
 impl MemDirectoryInterface {
-	pub fn new(inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>) -> Self {
+	pub fn new(
+		inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
+		attr: Arc<RwLock<FileAttr>>,
+	) -> Self {
 		Self {
 			inner,
+			attr,
 			read_idx: Mutex::new(0),
 		}
 	}
@@ -419,12 +447,21 @@ impl ObjectInterface for MemDirectoryInterface {
 		*self.read_idx.lock().await = offset as usize;
 		Ok(offset)
 	}
+
+	async fn fstat(&self) -> io::Result<FileAttr> {
+		Ok(*self.attr.read().await)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		set_times(&mut *self.attr.write().await, atime, mtime);
+		Ok(())
+	}
 }
 
 #[derive(Debug)]
 pub(crate) struct MemDirectory {
 	inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
-	attr: FileAttr,
+	attr: Arc<RwLock<FileAttr>>,
 }
 
 impl MemDirectory {
@@ -434,13 +471,13 @@ impl MemDirectory {
 
 		Self {
 			inner: Arc::new(RwLock::new(BTreeMap::new())),
-			attr: FileAttr {
+			attr: Arc::new(RwLock::new(FileAttr {
 				st_mode: mode | AccessPermission::S_IFDIR,
 				st_atim: t,
 				st_mtim: t,
 				st_ctim: t,
 				..Default::default()
-			},
+			})),
 		}
 	}
 
@@ -548,12 +585,12 @@ impl VfsNode for MemDirectory {
 
 	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
-			MemDirectoryInterface::new(self.inner.clone()).into(),
+			MemDirectoryInterface::new(self.inner.clone(), self.attr.clone()).into(),
 		)))
 	}
 
 	fn get_file_attributes(&self) -> io::Result<FileAttr> {
-		Ok(self.attr)
+		block_on(async { Ok(*self.attr.read().await) }, None)
 	}
 
 	fn traverse_mkdir(&self, path: &str, mode: AccessPermission) -> io::Result<()> {
@@ -970,5 +1007,58 @@ mod tests {
 		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
 		assert!(root.traverse_rename("a", "a").is_ok());
 		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["a"]);
+	}
+
+	fn ts(tv_sec: i64, tv_nsec: i32) -> timespec {
+		timespec { tv_sec, tv_nsec }
+	}
+
+	fn pair(t: timespec) -> (i64, i32) {
+		(t.tv_sec, t.tv_nsec)
+	}
+
+	#[test]
+	fn set_times_file() {
+		let root = root();
+		root.traverse_create_file("f", &[], MODE).unwrap();
+		let obj = root.traverse_open("f", OpenOption::O_RDWR, MODE).unwrap();
+		let fstat = || block_on(async { obj.read().await.fstat().await }, None).unwrap();
+		let mtime = pair(fstat().st_mtim);
+
+		block_on(
+			async { obj.read().await.set_times(Some(ts(10, 5)), None).await },
+			None,
+		)
+		.unwrap();
+		let attr = fstat();
+		assert_eq!(pair(attr.st_atim), (10, 5));
+		assert_eq!(pair(attr.st_mtim), mtime);
+
+		block_on(
+			async { obj.read().await.set_times(None, Some(ts(20, 7))).await },
+			None,
+		)
+		.unwrap();
+		let attr = fstat();
+		assert_eq!(pair(attr.st_mtim), (20, 7));
+		assert_eq!(pair(attr.st_atim), (10, 5));
+	}
+
+	#[test]
+	fn set_times_dir() {
+		let root = root();
+		root.traverse_mkdir("d", MODE).unwrap();
+		let obj = root
+			.traverse_open("d", OpenOption::O_DIRECTORY, MODE)
+			.unwrap();
+
+		block_on(
+			async { obj.read().await.set_times(None, Some(ts(30, 1))).await },
+			None,
+		)
+		.unwrap();
+		let attr = block_on(async { obj.read().await.fstat().await }, None).unwrap();
+		assert_eq!(pair(attr.st_mtim), (30, 1));
+		assert_eq!(pair(root.traverse_stat("d").unwrap().st_mtim), (30, 1));
 	}
 }

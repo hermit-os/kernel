@@ -27,6 +27,7 @@ use crate::fd::{
 	dup_object, dup_object2, get_object, isatty, remove_object,
 };
 use crate::fs::{self, FileAttr, SeekWhence};
+use crate::time::timespec;
 use crate::{env, init_buf};
 
 #[cfg(all(target_os = "none", not(feature = "common-os")))]
@@ -445,6 +446,39 @@ pub unsafe extern "C" fn sys_write(fd: RawFd, buf: *const u8, len: usize) -> isi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_ftruncate(fd: RawFd, size: usize) -> i32 {
 	fd::truncate(fd, size).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+/// Special value of `tv_nsec` in `sys_futimens` to use the current time
+const UTIME_NOW: i32 = (1 << 30) - 1;
+/// Special value of `tv_nsec` in `sys_futimens` to keep the time unchanged
+const UTIME_OMIT: i32 = (1 << 30) - 2;
+
+/// Sets the access (`times[0]`) and modification time (`times[1]`) of `fd`.
+/// If `times` is null, both are set to the current time.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_futimens(fd: RawFd, times: *const timespec) -> i32 {
+	let now = timespec::from_usec(crate::arch::kernel::systemtime::now_micros() as i64);
+	let times = if times.is_null() {
+		[timespec {
+			tv_sec: 0,
+			tv_nsec: UTIME_NOW,
+		}; 2]
+	} else {
+		unsafe { times.cast::<[timespec; 2]>().read() }
+	};
+	let convert = |time: timespec| match time.tv_nsec {
+		UTIME_OMIT => Ok(None),
+		UTIME_NOW => Ok(Some(now)),
+		0..1_000_000_000 => Ok(Some(time)),
+		_ => Err(Errno::Inval),
+	};
+
+	match (convert(times[0]), convert(times[1])) {
+		(Ok(atime), Ok(mtime)) => fd::set_times(fd, atime, mtime),
+		(Err(e), _) | (_, Err(e)) => Err(e),
+	}
+	.map_or_else(|e| -i32::from(e), |()| 0)
 }
 
 #[hermit_macro::system(errno)]

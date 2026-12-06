@@ -76,6 +76,11 @@ pub struct timespec {
 	pub tv_nsec: i32,
 }
 
+/// Value of `tv_nsec` in [`futimens`] to set the time to the current time
+pub const UTIME_NOW: i32 = (1 << 30) - 1;
+/// Value of `tv_nsec` in [`futimens`] to keep the time unchanged
+pub const UTIME_OMIT: i32 = (1 << 30) - 2;
+
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct timeval {
@@ -590,6 +595,11 @@ extern "C" {
 	/// fstat
 	#[link_name = "sys_fstat"]
 	pub fn fstat(fd: i32, stat: *mut stat) -> i32;
+
+	/// set the access (`times[0]`) and modification time (`times[1]`) of `fd`;
+	/// a null `times` sets both to the current time
+	#[link_name = "sys_futimens"]
+	pub fn futimens(fd: i32, times: *const timespec) -> i32;
 
 	/// Returns an estimate of the default amount of parallelism
 	/// a program should use. This number often corresponds to the

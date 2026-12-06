@@ -31,6 +31,7 @@ use crate::fs::virtio_fs::{VirtioFsDirectoryHandle, VirtioFsFileHandle};
 use crate::fs::{DirectoryReader, FileAttr, SeekWhence};
 use crate::io;
 use crate::syscalls::DirentFormat;
+use crate::time::timespec;
 
 pub(crate) enum Fd {
 	ConsoleStdin(ConsoleStdin),
@@ -196,6 +197,7 @@ impl ObjectInterface for Fd {
 			async fn set_status_flags(&mut self, _status_flags: StatusFlags) -> io::Result<()>;
 			async fn truncate(&self, _size: usize) -> io::Result<()>;
 			async fn chmod(&self, _access_permission: AccessPermission) -> io::Result<()>;
+			async fn set_times(&self, _atime: Option<timespec>, _mtime: Option<timespec>) -> io::Result<()>;
 			async fn isatty(&self) -> io::Result<bool>;
 		}
 	}
