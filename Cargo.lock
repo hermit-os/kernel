@@ -1552,6 +1552,7 @@ name = "fuse_test"
 version = "0.0.0"
 dependencies = [
  "hermit",
+ "hermit-abi 0.5.3",
 ]
 
 [[package]]
