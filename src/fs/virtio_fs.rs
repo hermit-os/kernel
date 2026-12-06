@@ -323,8 +323,8 @@ pub(crate) mod ops {
 					size: attr.st_size as u64,
 					atime: attr.st_atim.tv_sec as u64,
 					atimensec: attr.st_atim.tv_nsec as u32,
-					mtime: attr.st_ctim.tv_sec as u64,
-					mtimensec: attr.st_ctim.tv_nsec as u32,
+					mtime: attr.st_mtim.tv_sec as u64,
+					mtimensec: attr.st_mtim.tv_nsec as u32,
 					ctime: attr.st_ctim.tv_sec as u64,
 					ctimensec: attr.st_ctim.tv_nsec as u32,
 					mode: attr.st_mode.bits(),
@@ -1050,6 +1050,15 @@ impl ObjectInterface for VirtioFsFileHandle {
 			.map(|_| ())
 	}
 
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let (attr, valid) = times_attr(atime, mtime);
+		if valid.is_empty() {
+			return Ok(());
+		}
+
+		self.0.lock().await.set_attr(attr, valid).map(|_| ())
+	}
+
 	async fn fsync(&self) -> io::Result<()> {
 		self.0.lock().await.fsync()
 	}
@@ -1074,6 +1083,29 @@ impl VirtioFsDirectoryHandle {
 			read_position: Mutex::new(0),
 		}
 	}
+
+	fn path(&self) -> CString {
+		if self.name.is_empty() {
+			CString::new("/").unwrap()
+		} else {
+			CString::new(["/", &self.name].join("")).unwrap()
+		}
+	}
+}
+
+/// Builds the attributes and valid fields of `FUSE_SETATTR` for setting times.
+fn times_attr(atime: Option<timespec>, mtime: Option<timespec>) -> (FileAttr, SetAttrValidFields) {
+	let mut attr = FileAttr::default();
+	let mut valid = SetAttrValidFields::empty();
+	if let Some(atime) = atime {
+		attr.st_atim = atime;
+		valid |= SetAttrValidFields::FATTR_ATIME;
+	}
+	if let Some(mtime) = mtime {
+		attr.st_mtim = mtime;
+		valid |= SetAttrValidFields::FATTR_MTIME;
+	}
+	(attr, valid)
 }
 
 impl ObjectInterface for VirtioFsDirectoryHandle {
@@ -1082,12 +1114,7 @@ impl ObjectInterface for VirtioFsDirectoryHandle {
 		buf: &mut [MaybeUninit<u8>],
 		format: DirentFormat,
 	) -> io::Result<usize> {
-		let path = if self.name.is_empty() {
-			CString::new("/").unwrap()
-		} else {
-			let path = ["/", &self.name].join("");
-			CString::new(path).unwrap()
-		};
+		let path = self.path();
 
 		debug!("virtio-fs opendir: {path:#?}");
 
@@ -1204,6 +1231,18 @@ impl ObjectInterface for VirtioFsDirectoryHandle {
 		}
 		*self.read_position.lock().await = offset as usize;
 		Ok(offset)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let (attr, valid) = times_attr(atime, mtime);
+		if valid.is_empty() {
+			return Ok(());
+		}
+
+		let nid = lookup(&self.path())?;
+		let (cmd, rsp_payload_len) = ops::Setattr::create(nid, 0, attr, valid);
+		VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
+		Ok(())
 	}
 }
 
