@@ -69,7 +69,7 @@ pub(super) fn usleep(usecs: u64) {
 	if usecs >= 10_000 {
 		// Enough time to set a wakeup timer and block the current task.
 		debug!("sys_usleep blocking the task for {usecs} microseconds");
-		let wakeup_time = arch::kernel::processor::get_timer_ticks() + usecs;
+		let wakeup_time = arch::kernel::processor::get_timer_ticks().saturating_add(usecs);
 		let core_scheduler = core_scheduler();
 		core_scheduler.block_current_task(Some(wakeup_time));
 
@@ -104,13 +104,11 @@ pub unsafe extern "C" fn sys_nanosleep(rqtp: *const timespec, _rmtp: *mut timesp
 		"sys_nanosleep called with a zero rqtp parameter"
 	);
 	let requested_time = unsafe { &*rqtp };
-	if requested_time.tv_sec < 0 || requested_time.tv_nsec > 999_999_999 {
+	let Some(microseconds) = requested_time.to_sleep_usec() else {
 		debug!("sys_nanosleep called with an invalid requested time, returning -EINVAL");
 		return -i32::from(Errno::Inval);
-	}
+	};
 
-	let microseconds =
-		(requested_time.tv_sec as u64) * 1_000_000 + (requested_time.tv_nsec as u64) / 1_000;
 	usleep(microseconds);
 
 	0

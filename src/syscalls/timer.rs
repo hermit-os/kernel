@@ -99,23 +99,24 @@ pub unsafe extern "C" fn sys_clock_nanosleep(
 		"sys_clock_nanosleep called with a zero rqtp parameter"
 	);
 	let requested_time = unsafe { &*rqtp };
-	if requested_time.tv_sec < 0 || requested_time.tv_nsec > 999_999_999 {
+	let Some(microseconds) = requested_time.to_sleep_usec() else {
 		debug!("sys_clock_nanosleep called with an invalid requested time, returning -EINVAL");
 		return -i32::from(Errno::Inval);
-	}
+	};
 
 	match clock_id {
 		CLOCK_REALTIME | CLOCK_MONOTONIC => {
-			let mut microseconds = (requested_time.tv_sec as u64) * 1_000_000
-				+ (requested_time.tv_nsec as u64) / 1_000;
-
-			if flags & TIMER_ABSTIME > 0 {
-				if clock_id == CLOCK_REALTIME {
-					microseconds -= systemtime::now_micros();
+			let microseconds = if flags & TIMER_ABSTIME > 0 {
+				let now = if clock_id == CLOCK_REALTIME {
+					systemtime::now_micros()
 				} else {
-					microseconds -= processor::get_timer_ticks();
-				}
-			}
+					processor::get_timer_ticks()
+				};
+				// A deadline that has already passed returns immediately.
+				microseconds.saturating_sub(now)
+			} else {
+				microseconds
+			};
 
 			usleep(microseconds);
 			0

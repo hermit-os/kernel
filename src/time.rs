@@ -67,6 +67,21 @@ impl timespec {
 			.checked_mul(1_000_000)
 			.and_then(|usec| usec.checked_add((self.tv_nsec / 1000).into()))
 	}
+
+	/// Converts a non-negative time, such as a sleep duration or a deadline, to
+	/// microseconds.
+	///
+	/// Returns `None` if `tv_sec` is negative or `tv_nsec` is not in
+	/// `0..1_000_000_000`. Values too large for a `u64` saturate.
+	pub fn to_sleep_usec(&self) -> Option<u64> {
+		let sec = u64::try_from(self.tv_sec).ok()?;
+		if !(0..1_000_000_000).contains(&self.tv_nsec) {
+			return None;
+		}
+		let nsec = u64::try_from(self.tv_nsec).ok()?;
+
+		Some(sec.saturating_mul(1_000_000).saturating_add(nsec / 1000))
+	}
 }
 
 #[derive(Copy, Clone, Debug, Default)]
