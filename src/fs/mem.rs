@@ -91,7 +91,8 @@ impl ObjectInterface for RomFileInterface {
 			_ => return Err(Errno::Inval),
 		};
 
-		if !(0..=data_len).contains(&new_pos) {
+		// Seeking past the end is allowed and does not change the file.
+		if new_pos < 0 {
 			return Err(Errno::Inval);
 		}
 
@@ -175,8 +176,16 @@ impl ObjectInterface for RamFileInterface {
 		let mut pos_guard = self.pos.lock().await;
 		let pos = *pos_guard;
 
-		if pos + buf.len() > guard.data.len() {
-			guard.data.resize(pos + buf.len(), 0);
+		let end = pos.checked_add(buf.len()).ok_or(Errno::Fbig)?;
+		if end > guard.data.len() {
+			// The position may be far past the end after `lseek`. Fail instead of
+			// aborting the kernel if the gap cannot be allocated.
+			let additional = end - guard.data.len();
+			guard
+				.data
+				.try_reserve_exact(additional)
+				.map_err(|_| Errno::Nospc)?;
+			guard.data.resize(end, 0);
 			guard.attr.st_size = guard.data.len().try_into().unwrap();
 		}
 
@@ -184,14 +193,14 @@ impl ObjectInterface for RamFileInterface {
 		guard.attr.st_mtim = t;
 		guard.attr.st_ctim = t;
 
-		guard.data[pos..pos + buf.len()].copy_from_slice(buf);
-		*pos_guard = pos + buf.len();
+		guard.data[pos..end].copy_from_slice(buf);
+		*pos_guard = end;
 
 		Ok(buf.len())
 	}
 
 	async fn lseek(&self, offset: isize, whence: SeekWhence) -> io::Result<isize> {
-		let mut guard = self.inner.write().await;
+		let guard = self.inner.read().await;
 		let mut pos_guard = self.pos.lock().await;
 
 		// NOTE: Allocations can never be larger than `isize::MAX` bytes.
@@ -210,10 +219,8 @@ impl ObjectInterface for RamFileInterface {
 			return Err(Errno::Inval);
 		}
 
-		if new_pos > data_len {
-			guard.data.resize(new_pos.try_into().unwrap(), 0);
-			guard.attr.st_size = guard.data.len().try_into().unwrap();
-		}
+		// Seeking past the end does not change the file size. A later `write`
+		// fills the gap with zeros.
 		*pos_guard = new_pos as usize;
 
 		Ok(new_pos)
