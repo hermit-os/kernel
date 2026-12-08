@@ -32,9 +32,8 @@ jobs:
       - uses: mkroening/rust-toolchain-toml@main
       - name: Build loader
         run: |
-          cargo xtask build --target x86_64-multiboot --release
-          cp target/release/hermit-loader-x86_64-multiboot ..
-        working-directory: loader
+          cargo xtask loader build --target x86_64-multiboot --release
+          cp loader/target/release/hermit-loader-x86_64-multiboot .
       - name: Run benchmarks
         uses: hermit-os/hermit-bench@main
         id: run-bench

@@ -79,6 +79,3 @@ opt-level = 1
 strip = "debuginfo"
 lto = true
 codegen-units = 1
-
-[workspace]
-members = ["xtask"]

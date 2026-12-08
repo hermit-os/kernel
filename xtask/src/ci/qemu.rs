@@ -15,6 +15,7 @@ use xshell::cmd;
 
 use crate::arch::Arch;
 use crate::ci;
+use crate::loader::Target as LoaderTarget;
 
 const DEFAULT_GUEST_IPV4: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 5, 3));
 const DEFAULT_GUEST_IPV6: IpAddr =
@@ -251,7 +252,8 @@ impl Qemu {
 	}
 
 	fn image_args(&self, image: &Path, arch: Arch) -> Result<Vec<String>> {
-		let loader = self.loader_name(arch);
+		let loader = crate::loader::build_for_ci(self.loader_target(arch))?;
+		let loader = loader.to_str().unwrap().to_owned();
 
 		let image_args = if self.uefi {
 			let sh = crate::sh()?;
@@ -299,18 +301,14 @@ impl Qemu {
 		Ok(image_args)
 	}
 
-	fn loader_name(&self, arch: Arch) -> String {
-		if self.uefi {
-			return format!("hermit-loader-{arch}.efi");
+	fn loader_target(&self, arch: Arch) -> LoaderTarget {
+		match arch {
+			Arch::X86_64 if self.uefi => LoaderTarget::X86_64Uefi,
+			Arch::X86_64 => LoaderTarget::X86_64Multiboot,
+			Arch::Aarch64 => LoaderTarget::Aarch64Elf,
+			Arch::Aarch64Be => LoaderTarget::Aarch64BeElf,
+			Arch::Riscv64 => LoaderTarget::Riscv64Sbi,
 		}
-
-		let suffix = match arch {
-			Arch::Aarch64 | Arch::Aarch64Be => "elf",
-			Arch::Riscv64 => "sbi",
-			Arch::X86_64 => "multiboot",
-		};
-
-		format!("hermit-loader-{arch}-{suffix}")
 	}
 
 	fn is_mmio(&self) -> bool {

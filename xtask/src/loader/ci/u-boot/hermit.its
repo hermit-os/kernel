@@ -7,7 +7,7 @@
     images {
         kernel-1 {
             description = "Hermit Loader";
-            data = /incbin/("../../../../target/boot/hermit-loader");
+            data = /incbin/("../../../../../loader/target/boot/hermit-loader");
             type = "kernel";
             arch = "arm64";
             os = "elf";
@@ -21,7 +21,7 @@
 
         ramdisk-1 {
             description = "Hermit Kernel";
-            data = /incbin/("../../../../target/boot/hermit-app");
+            data = /incbin/("../../../../../loader/target/boot/hermit-app");
             type = "ramdisk";
             arch = "arm64";
             os = "elf";

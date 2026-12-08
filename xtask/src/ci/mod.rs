@@ -25,7 +25,7 @@ impl Ci {
 	}
 }
 
-fn in_ci() -> bool {
+pub(crate) fn in_ci() -> bool {
 	std::env::var_os("CI") == Some("true".into())
 }
 

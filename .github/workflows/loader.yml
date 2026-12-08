@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - loader/**
+      - xtask/src/loader/**
       - .github/workflows/loader.yml
   workflow_dispatch:
 
@@ -19,23 +20,17 @@ jobs:
   check:
     name: Check
     runs-on: ubuntu-26.04
-    defaults:
-      run:
-        working-directory: loader
     steps:
       - uses: actions/checkout@v7
       - uses: mkroening/rust-toolchain-toml@main
       - run: rustup component add clippy rustfmt
-      - run: cargo fmt --all --check
-      - run: cargo update -w --locked
-      - run: cargo xtask clippy
+      - run: cargo fmt --all --check --manifest-path loader/Cargo.toml
+      - run: cargo update -w --locked --manifest-path loader/Cargo.toml
+      - run: cargo xtask loader clippy
 
   run:
     name: Run (${{ matrix.arch }}, ${{ matrix.profile }})
     runs-on: ${{ (matrix.arch == 'aarch64' || matrix.arch == 'aarch64_be') && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    defaults:
-      run:
-        working-directory: loader
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +55,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends ${{ matrix.packages }}
-        working-directory: .
       - name: Install Firecracker
         run: |
           gh release download --repo firecracker-microvm/firecracker v1.12.0 --pattern "firecracker-*-${{ matrix.arch }}.tgz"
@@ -82,22 +76,21 @@ jobs:
             cargo xtask ci rs --arch ${{ matrix.arch }} --profile release --no-default-features --features ${{ matrix.rs_features }} --package hello_world build
             cp $image $data/hello_world-microvm
           fi
-        working-directory: .
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-elf
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-elf
         if: matrix.arch == 'aarch64' || matrix.arch == 'aarch64_be'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-elf --u-boot
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-elf --u-boot
         if: matrix.arch == 'aarch64'
-      - run: cargo xtask build --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-linux
+      - run: cargo xtask loader build --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-linux
         if: matrix.arch == 'aarch64'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-sbi
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-sbi
         if: matrix.arch == 'riscv64'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-multiboot
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-multiboot
         if: matrix.arch == 'x86_64'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-multiboot --microvm
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-multiboot --microvm
         if: matrix.arch == 'x86_64'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-uefi --esp
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-uefi --esp
         if: matrix.arch == 'x86_64'
-      - run: cargo xtask ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-uefi
+      - run: cargo xtask loader ci qemu ${{ matrix.flags }} --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-uefi
         if: matrix.arch == 'x86_64'
-      - run: cargo xtask ci firecracker --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-linux --sudo
+      - run: cargo xtask loader ci firecracker --profile ${{ matrix.profile }} --target ${{ matrix.arch }}-linux --sudo
         if: matrix.arch == 'x86_64'

@@ -1,16 +1,22 @@
-use std::str::FromStr;
-
-use anyhow::anyhow;
+use clap::ValueEnum;
 use xshell::{Shell, cmd};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Loader target (architecture and boot protocol).
+#[derive(ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
+	#[value(name = "x86_64-linux")]
 	X86_64Linux,
+	#[value(name = "x86_64-multiboot")]
 	X86_64Multiboot,
+	#[value(name = "x86_64-uefi")]
 	X86_64Uefi,
+	#[value(name = "aarch64-elf")]
 	Aarch64Elf,
+	#[value(name = "aarch64-linux")]
 	Aarch64Linux,
+	#[value(name = "aarch64_be-elf")]
 	Aarch64BeElf,
+	#[value(name = "riscv64-sbi")]
 	Riscv64Sbi,
 }
 
@@ -33,9 +39,7 @@ impl Target {
 	#[cfg(feature = "ci")]
 	pub fn arch(&self) -> &'static str {
 		match self {
-			Self::X86_64Linux => "x86_64",
-			Self::X86_64Multiboot => "x86_64",
-			Self::X86_64Uefi => "x86_64",
+			Self::X86_64Linux | Self::X86_64Multiboot | Self::X86_64Uefi => "x86_64",
 			Self::Aarch64Elf | Self::Aarch64Linux => "aarch64",
 			Self::Aarch64BeElf => "aarch64_be",
 			Self::Riscv64Sbi => "riscv64",
@@ -44,8 +48,7 @@ impl Target {
 
 	pub fn triple(&self) -> &'static str {
 		match self {
-			Self::X86_64Linux => "x86_64-unknown-none",
-			Self::X86_64Multiboot => "x86_64-unknown-none",
+			Self::X86_64Linux | Self::X86_64Multiboot => "x86_64-unknown-none",
 			Self::X86_64Uefi => "x86_64-unknown-uefi",
 			Self::Aarch64Elf | Self::Aarch64Linux => "aarch64-unknown-none-softfloat",
 			Self::Aarch64BeElf => "aarch64_be-unknown-none-softfloat",
@@ -62,8 +65,7 @@ impl Target {
 
 	pub fn cargo_args(&self) -> &'static [&'static str] {
 		match self {
-			Self::X86_64Linux => &["--target=x86_64-unknown-none"],
-			Self::X86_64Multiboot => &["--target=x86_64-unknown-none"],
+			Self::X86_64Linux | Self::X86_64Multiboot => &["--target=x86_64-unknown-none"],
 			Self::X86_64Uefi => &["--target=x86_64-unknown-uefi"],
 			Self::Aarch64Elf | Self::Aarch64Linux => &["--target=aarch64-unknown-none-softfloat"],
 			Self::Aarch64BeElf => &[
@@ -88,18 +90,17 @@ impl Target {
 			Self::X86_64Linux | Self::X86_64Multiboot | Self::Aarch64Linux => {
 				&["-Crelocation-model=static"]
 			}
-			_ => &[],
+			Self::X86_64Uefi => &[],
 		}
 	}
 
 	pub fn feature_flags(&self) -> &'static [&'static str] {
 		match self {
-			Self::X86_64Linux => &["--features=x86_64-linux"],
-			Self::X86_64Multiboot => &["--features=x86_64-multiboot"],
+			Self::X86_64Linux | Self::X86_64Multiboot => &["--features=x86_64-multiboot"],
 			Self::Aarch64Elf | Self::Aarch64BeElf => &["--features=elf"],
 			Self::Aarch64Linux => &["--features=linux"],
 			Self::Riscv64Sbi => &["--features=sbi"],
-			_ => &[],
+			Self::X86_64Uefi => &[],
 		}
 	}
 
@@ -128,23 +129,6 @@ impl Target {
 			Self::X86_64Linux | Self::X86_64Multiboot | Self::X86_64Uefi => "x86_64",
 			Self::Aarch64Elf | Self::Aarch64Linux | Self::Aarch64BeElf => "aarch64",
 			Self::Riscv64Sbi => "riscv64",
-		}
-	}
-}
-
-impl FromStr for Target {
-	type Err = anyhow::Error;
-
-	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		match s {
-			"x86_64-linux" => Ok(Self::X86_64Linux),
-			"x86_64-multiboot" => Ok(Self::X86_64Multiboot),
-			"x86_64-uefi" => Ok(Self::X86_64Uefi),
-			"aarch64-elf" => Ok(Self::Aarch64Elf),
-			"aarch64-linux" => Ok(Self::Aarch64Linux),
-			"aarch64_be-elf" => Ok(Self::Aarch64BeElf),
-			"riscv64-sbi" => Ok(Self::Riscv64Sbi),
-			s => Err(anyhow!("Unsupported target: {s}")),
 		}
 	}
 }

@@ -11,7 +11,6 @@ env:
 defaults:
   run:
     shell: bash
-    working-directory: loader
 
 jobs:
   release:
@@ -21,13 +20,13 @@ jobs:
       - uses: mkroening/rust-toolchain-toml@main
       - name: Check version
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "hermit-loader") | .version')
+          version=$(cargo metadata --manifest-path loader/Cargo.toml --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "hermit-loader") | .version')
           test "${GITHUB_REF_NAME#loader-}" = "$version"
-      - run: cargo xtask build --release --target aarch64-elf
-      - run: cargo xtask build --release --target aarch64-linux
-      - run: cargo xtask build --release --target aarch64_be-elf
-      - run: cargo xtask build --release --target riscv64-sbi
-      - run: cargo xtask build --release --target x86_64-linux
-      - run: cargo xtask build --release --target x86_64-multiboot
-      - run: cargo xtask build --release --target x86_64-uefi
-      - run: gh release create "$GITHUB_REF_NAME" --draft --title "Loader ${GITHUB_REF_NAME#loader-}" target/release/hermit-loader-*
+      - run: cargo xtask loader build --release --target aarch64-elf
+      - run: cargo xtask loader build --release --target aarch64-linux
+      - run: cargo xtask loader build --release --target aarch64_be-elf
+      - run: cargo xtask loader build --release --target riscv64-sbi
+      - run: cargo xtask loader build --release --target x86_64-linux
+      - run: cargo xtask loader build --release --target x86_64-multiboot
+      - run: cargo xtask loader build --release --target x86_64-uefi
+      - run: gh release create "$GITHUB_REF_NAME" --draft --title "Loader ${GITHUB_REF_NAME#loader-}" loader/target/release/hermit-loader-*

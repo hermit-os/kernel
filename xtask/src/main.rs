@@ -10,6 +10,7 @@ mod cargo_build;
 mod ci;
 mod clippy;
 mod doc;
+mod loader;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,9 @@ enum Cli {
 	Clippy(clippy::Clippy),
 
 	Doc(doc::Doc),
+
+	#[command(subcommand)]
+	Loader(loader::Loader),
 }
 
 impl Cli {
@@ -42,6 +46,7 @@ impl Cli {
 			Self::Ci(ci) => ci.run(),
 			Self::Clippy(clippy) => clippy.run(),
 			Self::Doc(doc) => doc.run(),
+			Self::Loader(loader) => loader.run(),
 		}
 	}
 }
