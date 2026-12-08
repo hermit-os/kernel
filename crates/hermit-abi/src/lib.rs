@@ -740,6 +740,18 @@ extern "C" {
 	#[link_name = "sys_lseek"]
 	pub fn lseek(fd: i32, offset: isize, whence: i32) -> isize;
 
+	/// Truncates or extends the file referred to by `fd` to `size` bytes.
+	///
+	/// Returns 0 on success, otherwise a negated error code.
+	#[link_name = "sys_ftruncate"]
+	pub fn ftruncate(fd: i32, size: usize) -> i32;
+
+	/// Truncates or extends the file at `path` to `size` bytes.
+	///
+	/// Returns 0 on success, otherwise a negated error code.
+	#[link_name = "sys_truncate"]
+	pub fn truncate(path: *const c_char, size: usize) -> i32;
+
 	/// write to a file descriptor
 	///
 	/// write() attempts to write `len` of data to the object
