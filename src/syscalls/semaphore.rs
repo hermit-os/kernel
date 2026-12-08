@@ -1,8 +1,8 @@
 use alloc::boxed::Box;
 
+use crate::arch::kernel::systemtime;
 use crate::errno::Errno;
 use crate::synch::semaphore::Semaphore;
-use crate::syscalls::{CLOCK_REALTIME, sys_clock_gettime};
 use crate::time::timespec;
 
 #[allow(non_camel_case_types)]
@@ -91,22 +91,6 @@ pub unsafe extern "C" fn sys_sem_trywait(sem: *mut sem_t) -> i32 {
 	}
 }
 
-unsafe fn sem_timedwait(sem: *mut sem_t, ms: u32) -> i32 {
-	if sem.is_null() {
-		return -i32::from(Errno::Inval);
-	}
-
-	let delay = if ms > 0 { Some(u64::from(ms)) } else { None };
-
-	// Get a reference to the given semaphore and wait until we have acquired it or the wakeup time has elapsed.
-	let semaphore = unsafe { &**sem };
-	if semaphore.acquire(delay) {
-		0
-	} else {
-		-i32::from(Errno::Time)
-	}
-}
-
 /// Try to acquire a lock on a semaphore.
 ///
 /// Blocks until semaphore is acquired or until specified time passed
@@ -115,23 +99,41 @@ unsafe fn sem_timedwait(sem: *mut sem_t, ms: u32) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_sem_timedwait(sem: *mut sem_t, ts: *const timespec) -> i32 {
-	if ts.is_null() {
-		unsafe { sem_timedwait(sem, 0) }
+	if sem.is_null() {
+		return -i32::from(Errno::Inval);
+	}
+
+	let semaphore = unsafe { &**sem };
+
+	let Some(ts) = (unsafe { ts.as_ref() }) else {
+		semaphore.acquire(None);
+		return 0;
+	};
+
+	if semaphore.try_acquire() {
+		return 0;
+	}
+
+	if !(0..1_000_000_000).contains(&ts.tv_nsec) {
+		return -i32::from(Errno::Inval);
+	}
+
+	// `ts` is an absolute `CLOCK_REALTIME` deadline.
+	// Don't call `sys_clock_gettime` here: a nested system call switches to the
+	// top of the kernel stack again and overwrites the frames of this call.
+	let now = i64::try_from(systemtime::now_micros()).unwrap();
+	let timeout = match ts.into_usec() {
+		Some(deadline) if deadline <= now => return -i32::from(Errno::Time),
+		// Round up, so that we never wake up before the deadline.
+		Some(deadline) => Some((deadline - now).unsigned_abs().div_ceil(1000)),
+		// The deadline does not fit into an `i64` of microseconds.
+		None if ts.tv_sec < 0 => return -i32::from(Errno::Time),
+		None => None,
+	};
+
+	if semaphore.acquire(timeout) {
+		0
 	} else {
-		let mut current_ts = timespec::default();
-
-		unsafe {
-			sys_clock_gettime(CLOCK_REALTIME, &raw mut current_ts);
-
-			let ts = &*ts;
-			let ms: i64 = (ts.tv_sec - current_ts.tv_sec) * 1000
-				+ (i64::from(ts.tv_nsec) - i64::from(current_ts.tv_nsec)) / 1_000_000;
-
-			if ms > 0 {
-				sem_timedwait(sem, ms.try_into().unwrap())
-			} else {
-				0
-			}
-		}
+		-i32::from(Errno::Time)
 	}
 }
