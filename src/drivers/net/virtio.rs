@@ -36,6 +36,7 @@ use crate::drivers::virtio::virtqueue::{
 	AvailBufferToken, BufferElem, BufferType, UsedBufferToken, VirtQueue, Virtq,
 };
 use crate::drivers::{Driver, InterruptHandlerMap, InterruptLine};
+use crate::env;
 use crate::executor::network::wake_network_waker;
 use crate::mm::device_alloc::DeviceAlloc;
 
@@ -62,7 +63,7 @@ fn determine_rx_buf_size(dev_cfg: &NetDevCfg) -> u32 {
 	// If VIRTIO_NET_F_MRG_RXBUF is negotiated, each buffer MUST be at least the size of the struct virtio_net_hdr.
 	// We just use MTU in that case, but otherwise...
 	if dev_cfg.features.contains(virtio::net::F::MRG_RXBUF)
-		&& let Some(my_mrg_rxbuf_size) = hermit_var!("HERMIT_MRG_RXBUF_SIZE")
+		&& let Some(my_mrg_rxbuf_size) = env::var("HERMIT_MRG_RXBUF_SIZE")
 	{
 		let my_mrg_rxbuf_size = u32::from_str(my_mrg_rxbuf_size).unwrap();
 		assert!(

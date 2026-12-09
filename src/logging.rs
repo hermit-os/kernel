@@ -9,6 +9,7 @@ use hermit_sync::OnceCell;
 use log::{Level, LevelFilter, Metadata, Record};
 
 use crate::arch::kernel::{core_local, processor};
+use crate::env;
 
 pub static KERNEL_LOGGER: KernelLogger = KernelLogger::new();
 
@@ -119,11 +120,11 @@ impl fmt::Display for ColorLevel {
 }
 
 fn no_color() -> bool {
-	hermit_early_var!("NO_COLOR").is_some_and(|val| !val.is_empty())
+	env::early_var("NO_COLOR").is_some_and(|val| !val.is_empty())
 }
 
 pub unsafe fn init() {
-	let filter = hermit_early_var!("HERMIT_LOG_LEVEL_FILTER").unwrap_or(String::from("info"));
+	let filter = env::early_var("HERMIT_LOG_LEVEL_FILTER").unwrap_or(String::from("info"));
 
 	let mut builder = Builder::new();
 	// The default. It may get overwritten by the parsed filter if it has a global level.

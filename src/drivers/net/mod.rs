@@ -40,9 +40,13 @@ pub(crate) trait NetworkDriver: Driver + smoltcp::phy::Device {
 	feature = "virtio-net",
 ))]
 pub(crate) fn mtu() -> u16 {
+	use alloc::string::String;
 	use core::str::FromStr;
 
-	let ip_mtu = u16::from_str(hermit_var_or!("HERMIT_MTU", "1500")).unwrap();
+	use crate::env;
+
+	let ip_mtu =
+		u16::from_str(env::var("HERMIT_MTU").map(String::as_str).unwrap_or("1500")).unwrap();
 
 	// Add 14-byte ethernet header size.
 	ip_mtu + 14
