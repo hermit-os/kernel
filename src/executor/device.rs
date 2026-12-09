@@ -27,7 +27,7 @@ use crate::drivers::Driver;
 ))]
 use crate::drivers::net::NetworkDevice;
 use crate::drivers::net::NetworkDriver;
-use crate::env::{IpAddrConfig, interface_configs};
+use crate::env::{self, IpAddrConfig, interface_configs};
 
 cfg_select! {
 	any(
@@ -143,9 +143,9 @@ impl<'a> NetworkInterface<'a> {
 		#[cfg(feature = "dhcpv4")]
 		let mut dhcp_handle = None;
 
-		if hermit_var!("HERMIT_IP").is_some()
-			|| hermit_var!("HERMIT_GATEWAY").is_some()
-			|| hermit_var!("HERMIT_MASK").is_some()
+		if env::var("HERMIT_IP").is_some()
+			|| env::var("HERMIT_GATEWAY").is_some()
+			|| env::var("HERMIT_MASK").is_some()
 		{
 			warn!(
 				"HERMIT_IP, HERMIT_GATEWAY and HERMIT_MASK were removed in favor of the ip= parameter and have no effect anymore"

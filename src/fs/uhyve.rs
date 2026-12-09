@@ -392,7 +392,10 @@ pub(crate) fn init() {
 
 	let Some(mount_str) = mount_str else {
 		// No FDT -> Uhyve legacy mounting (to /root)
-		let mount_point = hermit_var_or!("UHYVE_MOUNT", "/root").to_owned();
+		let mount_point = env::var("UHYVE_MOUNT")
+			.map(String::as_str)
+			.unwrap_or("/root")
+			.to_owned();
 		info!("Mounting uhyve filesystem at {mount_point}");
 		fs::FILESYSTEM
 			.get()
