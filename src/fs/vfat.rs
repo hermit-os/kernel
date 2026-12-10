@@ -715,6 +715,11 @@ impl VfsNode for VfatDirectory {
 		)
 	}
 
+	fn traverse_link(&self, _old: &str, _new: &str) -> io::Result<()> {
+		// FAT has no hard links.
+		Err(Errno::Perm)
+	}
+
 	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
 		let old_full = join(&self.prefix, old);
 		let new_full = join(&self.prefix, new);

@@ -571,6 +571,10 @@ extern "C" {
 	#[link_name = "sys_unlink"]
 	pub fn unlink(name: *const c_char) -> i32;
 
+	/// create the hard link `new` to the file `old`
+	#[link_name = "sys_link"]
+	pub fn link(old: *const c_char, new: *const c_char) -> i32;
+
 	/// rename the file or directory `old` to `new`
 	#[link_name = "sys_rename"]
 	pub fn rename(old: *const c_char, new: *const c_char) -> i32;
