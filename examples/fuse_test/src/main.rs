@@ -56,6 +56,7 @@ fn main() {
 	assert!(path_to_new_dir.exists());
 	test_subdir(&path_to_new_dir);
 	test_rename(&path_to_new_dir);
+	test_hard_link(&path_to_new_dir);
 	fs::remove_dir(&path_to_new_dir).unwrap();
 	assert!(!path_to_new_dir.exists());
 
@@ -166,4 +167,51 @@ fn test_rename(dir: &Path) {
 	fs::remove_file(path("e/b")).unwrap();
 	fs::remove_dir(path("e")).unwrap();
 	fs::remove_dir(path("g")).unwrap();
+}
+
+/// `std::fs::hard_link` is not supported on Hermit yet.
+#[cfg(target_os = "hermit")]
+fn hard_link(from: &str, to: &str) -> io::Result<()> {
+	use std::ffi::CString;
+
+	let from = CString::new(from).unwrap();
+	let to = CString::new(to).unwrap();
+	if unsafe { hermit_abi::link(from.as_ptr(), to.as_ptr()) } < 0 {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+#[cfg(not(target_os = "hermit"))]
+fn hard_link(from: &str, to: &str) -> io::Result<()> {
+	fs::hard_link(from, to)
+}
+
+fn test_hard_link(dir: &Path) {
+	let dir = dir.to_str().unwrap();
+	let path = |name: &str| format!("{dir}/{name}");
+
+	fs::write(path("a"), "a").unwrap();
+	fs::create_dir(path("d")).unwrap();
+	hard_link(&path("a"), &path("d/b")).unwrap();
+	fs::write(path("d/b"), "b").unwrap();
+	assert_eq!(fs::read_to_string(path("a")).unwrap(), "b");
+
+	assert_eq!(
+		hard_link(&path("a"), &path("d/b")).unwrap_err().kind(),
+		ErrorKind::AlreadyExists
+	);
+	assert_eq!(
+		hard_link(&path("missing"), &path("c")).unwrap_err().kind(),
+		ErrorKind::NotFound
+	);
+	assert_eq!(
+		hard_link(&path("d"), &path("e")).unwrap_err().kind(),
+		ErrorKind::PermissionDenied
+	);
+
+	fs::remove_file(path("a")).unwrap();
+	assert_eq!(fs::read_to_string(path("d/b")).unwrap(), "b");
+	fs::remove_file(path("d/b")).unwrap();
+	fs::remove_dir(path("d")).unwrap();
 }
