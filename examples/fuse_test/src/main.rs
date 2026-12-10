@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 #[cfg(target_os = "hermit")]
@@ -55,6 +55,8 @@ fn main() {
 
 	assert!(path_to_new_dir.exists());
 	test_subdir(&path_to_new_dir);
+	test_rename(&path_to_new_dir);
+	test_hard_link(&path_to_new_dir);
 	fs::remove_dir(&path_to_new_dir).unwrap();
 	assert!(!path_to_new_dir.exists());
 
@@ -103,4 +105,113 @@ fn test_subdir(dir: &Path) {
 		fs::remove_dir(&sub_dir).unwrap_err().kind(),
 		ErrorKind::NotFound
 	);
+}
+
+/// `std::fs::rename` is not supported on Hermit yet.
+#[cfg(target_os = "hermit")]
+fn rename(from: &str, to: &str) -> io::Result<()> {
+	use std::ffi::CString;
+
+	let from = CString::new(from).unwrap();
+	let to = CString::new(to).unwrap();
+	if unsafe { hermit_abi::rename(from.as_ptr(), to.as_ptr()) } < 0 {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+#[cfg(not(target_os = "hermit"))]
+fn rename(from: &str, to: &str) -> io::Result<()> {
+	fs::rename(from, to)
+}
+
+fn test_rename(dir: &Path) {
+	let dir = dir.to_str().unwrap();
+	let path = |name: &str| format!("{dir}/{name}");
+
+	fs::write(path("a"), "a").unwrap();
+	rename(&path("a"), &path("b")).unwrap();
+	assert!(!Path::new(&path("a")).exists());
+	assert_eq!(fs::read_to_string(path("b")).unwrap(), "a");
+
+	fs::write(path("c"), "c").unwrap();
+	rename(&path("c"), &path("b")).unwrap();
+	assert_eq!(fs::read_to_string(path("b")).unwrap(), "c");
+
+	fs::create_dir(path("d")).unwrap();
+	rename(&path("b"), &path("d/b")).unwrap();
+	assert_eq!(fs::read_to_string(path("d/b")).unwrap(), "c");
+
+	rename(&path("d/"), &path("e")).unwrap();
+	assert!(Path::new(&path("e/b")).is_file());
+
+	assert_eq!(
+		rename(&path("e/b/"), &path("f")).unwrap_err().kind(),
+		ErrorKind::NotADirectory
+	);
+	assert_eq!(
+		rename(&path("missing"), &path("f")).unwrap_err().kind(),
+		ErrorKind::NotFound
+	);
+
+	fs::create_dir(path("g")).unwrap();
+	assert_eq!(
+		rename(&path("g"), &path("e")).unwrap_err().kind(),
+		ErrorKind::DirectoryNotEmpty
+	);
+	assert_eq!(
+		rename(&path("e/b"), &path("g")).unwrap_err().kind(),
+		ErrorKind::IsADirectory
+	);
+
+	fs::remove_file(path("e/b")).unwrap();
+	fs::remove_dir(path("e")).unwrap();
+	fs::remove_dir(path("g")).unwrap();
+}
+
+/// `std::fs::hard_link` is not supported on Hermit yet.
+#[cfg(target_os = "hermit")]
+fn hard_link(from: &str, to: &str) -> io::Result<()> {
+	use std::ffi::CString;
+
+	let from = CString::new(from).unwrap();
+	let to = CString::new(to).unwrap();
+	if unsafe { hermit_abi::link(from.as_ptr(), to.as_ptr()) } < 0 {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+#[cfg(not(target_os = "hermit"))]
+fn hard_link(from: &str, to: &str) -> io::Result<()> {
+	fs::hard_link(from, to)
+}
+
+fn test_hard_link(dir: &Path) {
+	let dir = dir.to_str().unwrap();
+	let path = |name: &str| format!("{dir}/{name}");
+
+	fs::write(path("a"), "a").unwrap();
+	fs::create_dir(path("d")).unwrap();
+	hard_link(&path("a"), &path("d/b")).unwrap();
+	fs::write(path("d/b"), "b").unwrap();
+	assert_eq!(fs::read_to_string(path("a")).unwrap(), "b");
+
+	assert_eq!(
+		hard_link(&path("a"), &path("d/b")).unwrap_err().kind(),
+		ErrorKind::AlreadyExists
+	);
+	assert_eq!(
+		hard_link(&path("missing"), &path("c")).unwrap_err().kind(),
+		ErrorKind::NotFound
+	);
+	assert_eq!(
+		hard_link(&path("d"), &path("e")).unwrap_err().kind(),
+		ErrorKind::PermissionDenied
+	);
+
+	fs::remove_file(path("a")).unwrap();
+	assert_eq!(fs::read_to_string(path("d/b")).unwrap(), "b");
+	fs::remove_file(path("d/b")).unwrap();
+	fs::remove_dir(path("d")).unwrap();
 }

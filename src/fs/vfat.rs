@@ -456,6 +456,8 @@ fn map_err(err: hadris_fat::error::Error) -> Errno {
 		Error::NotAFile => Errno::Isdir,
 		Error::NoFreeSpace => Errno::Nospc,
 		Error::InvalidPath | Error::InvalidShortFilename => Errno::Inval,
+		Error::AlreadyExists => Errno::Exist,
+		Error::DirectoryNotEmpty => Errno::Notempty,
 		_ => Errno::Io,
 	}
 }
@@ -713,6 +715,63 @@ impl VfsNode for VfatDirectory {
 		)
 	}
 
+	fn traverse_link(&self, _old: &str, _new: &str) -> io::Result<()> {
+		// FAT has no hard links.
+		Err(Errno::Perm)
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		let old_full = join(&self.prefix, old);
+		let new_full = join(&self.prefix, new);
+		let name = new_full.rsplit('/').next().unwrap_or_default().to_string();
+
+		block_on(
+			async {
+				let volume = volume().await?;
+
+				let source = resolve(&volume, &old_full)
+					.await?
+					.1
+					.ok_or(if is_root(&old_full) {
+						Errno::Busy
+					} else {
+						Errno::Noent
+					})?;
+				if (old.ends_with('/') || new.ends_with('/')) && !source.is_directory() {
+					return Err(Errno::Notdir);
+				}
+				if old_full == new_full {
+					return Ok(());
+				}
+				if is_root(&new_full) {
+					return Err(Errno::Busy);
+				}
+
+				let (parent, target) = resolve(&volume, &new_full).await?;
+				// FAT names are case-insensitive, so the target may be the source itself.
+				if let Some(target) = target
+					&& !old_full.eq_ignore_ascii_case(&new_full)
+				{
+					match (source.is_directory(), target.is_directory()) {
+						(false, true) => return Err(Errno::Isdir),
+						(true, false) => return Err(Errno::Notdir),
+						_ => {}
+					}
+					modified();
+					volume.delete(&target).await.map_err(map_err)?;
+				}
+
+				modified();
+				volume
+					.rename(&source, &parent, &name)
+					.await
+					.map_err(map_err)?;
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn traverse_unlink(&self, path: &str) -> io::Result<()> {
 		block_on(
 			async {
@@ -941,9 +1000,26 @@ impl ObjectInterface for VfatFileHandle {
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
-
+		self.state.lock().await.reader = None;
 		modified();
-		volume.truncate(&entry, size).await.map_err(map_err)
+
+		let old_len = usize::try_from(entry.len()).map_err(|_| Errno::Fbig)?;
+		if size <= old_len {
+			return volume.truncate(&entry, size).await.map_err(map_err);
+		}
+
+		// `hadris-fat` only shrinks files, so a larger size is filled with zeros.
+		let zeros = vec![0; usize::min(size - old_len, 0x10000)];
+		let mut remaining = size - old_len;
+		let mut writer = FileWriter::new_append(&volume, &entry)
+			.await
+			.map_err(map_err)?;
+		while remaining > 0 {
+			let n = usize::min(remaining, zeros.len());
+			writer.write(&zeros[..n]).await.map_err(map_err)?;
+			remaining -= n;
+		}
+		writer.finish().await.map_err(map_err)
 	}
 
 	async fn isatty(&self) -> io::Result<bool> {

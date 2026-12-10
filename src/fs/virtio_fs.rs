@@ -497,6 +497,54 @@ pub(crate) mod ops {
 	}
 
 	#[derive(Debug)]
+	pub(crate) struct Rename;
+
+	impl Op for Rename {
+		const OP_CODE: fuse_opcode = fuse_opcode::FUSE_RENAME;
+		type InStruct = fuse_rename_in;
+		type InPayload = [u8];
+		type OutStruct = ();
+		type OutPayload = ();
+	}
+
+	impl Rename {
+		pub(crate) fn create(
+			parent: u64,
+			name: CString,
+			new_parent: u64,
+			new_name: CString,
+		) -> (Cmd<Self>, u32) {
+			let mut names = name.into_bytes_with_nul();
+			names.extend_from_slice(new_name.as_bytes_with_nul());
+			let cmd = Cmd::with_boxed_slice(
+				parent,
+				fuse_rename_in { newdir: new_parent },
+				names.into_boxed_slice(),
+			);
+			(cmd, 0)
+		}
+	}
+
+	#[derive(Debug)]
+	pub(crate) struct Link;
+
+	impl Op for Link {
+		const OP_CODE: fuse_opcode = fuse_opcode::FUSE_LINK;
+		type InStruct = fuse_link_in;
+		type InPayload = CString;
+		type OutStruct = fuse_entry_out;
+		type OutPayload = ();
+	}
+
+	impl Link {
+		/// Creates the link `new_name` in `new_parent` to the node `nid`.
+		pub(crate) fn create(nid: u64, new_parent: u64, new_name: CString) -> (Cmd<Self>, u32) {
+			let cmd = Cmd::with_cstring(new_parent, fuse_link_in { oldnodeid: nid }, new_name);
+			(cmd, 0)
+		}
+	}
+
+	#[derive(Debug)]
 	pub(crate) struct Lookup;
 
 	impl Op for Lookup {
@@ -1392,6 +1440,52 @@ impl VfsNode for VirtioFsDirectory {
 		let (cmd, rsp_payload_len) = ops::Unlink::create(parent, name);
 		let rsp = VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
 		trace!("unlink answer {rsp:?}");
+
+		Ok(())
+	}
+
+	fn traverse_link(&self, old: &str, new: &str) -> io::Result<()> {
+		// The host only sees the last components, which lose a trailing slash.
+		if old.ends_with('/') {
+			let attr = self.traverse_lstat(old)?;
+			return if attr.st_mode.contains(AccessPermission::S_IFDIR) {
+				Err(Errno::Perm)
+			} else {
+				Err(Errno::Notdir)
+			};
+		}
+		if new.ends_with('/') {
+			return match lookup(&self.traversal_path(new)) {
+				Ok(_) => Err(Errno::Exist),
+				Err(_) => Err(Errno::Noent),
+			};
+		}
+
+		let nid = lookup(&self.traversal_path(old))?;
+		let (new_parent, new_name) = resolve_parent(&self.traversal_path(new))?;
+		let (cmd, rsp_payload_len) = ops::Link::create(nid, new_parent, new_name);
+		let rsp = VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
+		trace!("link answer {rsp:?}");
+
+		Ok(())
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		// The host only sees the last components, which lose a trailing slash.
+		if (old.ends_with('/') || new.ends_with('/'))
+			&& !self
+				.traverse_lstat(old)?
+				.st_mode
+				.contains(AccessPermission::S_IFDIR)
+		{
+			return Err(Errno::Notdir);
+		}
+
+		let (parent, name) = resolve_parent(&self.traversal_path(old))?;
+		let (new_parent, new_name) = resolve_parent(&self.traversal_path(new))?;
+		let (cmd, rsp_payload_len) = ops::Rename::create(parent, name, new_parent, new_name);
+		let rsp = VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
+		trace!("rename answer {rsp:?}");
 
 		Ok(())
 	}
