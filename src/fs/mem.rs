@@ -550,6 +550,10 @@ impl MemDirectory {
 			return Err(Errno::Noent);
 		};
 
+		if opt.contains(OpenOption::O_CREAT | OpenOption::O_EXCL) {
+			return Err(Errno::Exist);
+		}
+
 		if opt.contains(OpenOption::O_DIRECTORY) && file.get_kind() != NodeKind::Directory {
 			return Err(Errno::Notdir);
 		}

@@ -13,10 +13,12 @@ use hermit::syscalls::{sys_close, sys_ftruncate, sys_lseek, sys_open, sys_read, 
 const O_RDONLY: i32 = 0o0;
 const O_WRONLY: i32 = 0o1;
 const O_CREAT: i32 = 0o100;
+const O_EXCL: i32 = 0o200;
 
 const SEEK_SET: i32 = 0;
 
 const EBADF: isize = 9;
+const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 
 fn open(path: &CStr, flags: i32) -> i32 {
@@ -71,6 +73,14 @@ fn write_read_only_fails() {
 	assert_eq!(sys_close(fd), 0);
 
 	assert_contents(c"/tmp/oo_rdonly", b"abc");
+}
+
+#[test_case]
+fn excl_existing_fails() {
+	create_with(c"/tmp/oo_excl", b"abc");
+
+	assert_eq!(open(c"/tmp/oo_excl", O_WRONLY | O_CREAT | O_EXCL), -EEXIST);
+	assert_contents(c"/tmp/oo_excl", b"abc");
 }
 
 #[unsafe(no_mangle)]
