@@ -8,12 +8,16 @@ mod common;
 
 use core::ffi::CStr;
 
-use hermit::syscalls::{sys_close, sys_ftruncate, sys_lseek, sys_open, sys_read, sys_write};
+use hermit::fs::FileAttr;
+use hermit::syscalls::{
+	sys_close, sys_fstat, sys_ftruncate, sys_lseek, sys_open, sys_read, sys_truncate, sys_write,
+};
 
 const O_RDONLY: i32 = 0o0;
 const O_WRONLY: i32 = 0o1;
 const O_CREAT: i32 = 0o100;
 const O_EXCL: i32 = 0o200;
+const O_TRUNC: i32 = 0o1000;
 
 const SEEK_SET: i32 = 0;
 
@@ -31,6 +35,12 @@ fn read(fd: i32, buf: &mut [u8]) -> isize {
 
 fn write(fd: i32, buf: &[u8]) -> isize {
 	unsafe { sys_write(fd, buf.as_ptr(), buf.len()) }
+}
+
+fn file_size(fd: i32) -> i64 {
+	let mut attr = FileAttr::default();
+	assert_eq!(unsafe { sys_fstat(fd, &raw mut attr) }, 0);
+	attr.st_size
 }
 
 fn create_with(path: &CStr, data: &[u8]) {
@@ -81,6 +91,27 @@ fn excl_existing_fails() {
 
 	assert_eq!(open(c"/tmp/oo_excl", O_WRONLY | O_CREAT | O_EXCL), -EEXIST);
 	assert_contents(c"/tmp/oo_excl", b"abc");
+}
+
+#[test_case]
+fn trunc_existing() {
+	create_with(c"/tmp/oo_trunc", b"abc");
+
+	let fd = open(c"/tmp/oo_trunc", O_WRONLY | O_TRUNC);
+	assert!(fd >= 0);
+	assert_eq!(file_size(fd), 0);
+	assert_eq!(sys_close(fd), 0);
+}
+
+#[test_case]
+fn truncate_path_keeps_data() {
+	create_with(c"/tmp/oo_truncate_path", b"abcdef");
+
+	assert_eq!(
+		unsafe { sys_truncate(c"/tmp/oo_truncate_path".as_ptr(), 3) },
+		0
+	);
+	assert_contents(c"/tmp/oo_truncate_path", b"abc");
 }
 
 #[unsafe(no_mangle)]

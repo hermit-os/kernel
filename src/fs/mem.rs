@@ -336,6 +336,18 @@ impl VfsNode for RamFile {
 	}
 
 	fn get_object(&self, opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
+		if opt.contains(OpenOption::O_TRUNC) && opt.is_writable() {
+			block_on(
+				async {
+					let mut guard = self.data.write().await;
+					guard.data.clear();
+					guard.attr.st_size = 0;
+					Ok(())
+				},
+				None,
+			)?;
+		}
+
 		Ok(Arc::new(RwLock::new(
 			RamFileInterface::new(self.data.clone(), opt).into(),
 		)))
