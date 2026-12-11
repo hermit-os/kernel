@@ -87,6 +87,17 @@ pub(crate) trait VfsNode: Send + Sync + fmt::Debug {
 		Err(Errno::Nosys)
 	}
 
+	/// Sets the access and modification time of `path`, relative to this node,
+	/// without following a symbolic link; `None` keeps a time unchanged
+	fn traverse_set_times(
+		&self,
+		_path: &str,
+		_atime: Option<timespec>,
+		_mtime: Option<timespec>,
+	) -> io::Result<()> {
+		Err(Errno::Nosys)
+	}
+
 	/// Renames `old` to `new`, both relative to this node
 	fn traverse_rename(&self, _old: &str, _new: &str) -> io::Result<()> {
 		Err(Errno::Nosys)
@@ -216,6 +227,18 @@ impl Filesystem {
 		let path = path.strip_prefix('/').unwrap_or(path);
 
 		self.root.traverse_unlink(path)
+	}
+
+	/// Sets the access and modification time of `path` without following a symbolic link
+	pub fn set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		let path = path.strip_prefix('/').unwrap_or(path);
+
+		self.root.traverse_set_times(path, atime, mtime)
 	}
 
 	/// Renames a file or directory
@@ -434,6 +457,16 @@ pub fn create_file(name: &str, data: &'static [u8], mode: AccessPermission) -> i
 pub fn remove_dir(path: &str) -> io::Result<()> {
 	with_relative_filename(path, |path| {
 		FILESYSTEM.get().ok_or(Errno::Inval)?.rmdir(path)
+	})
+}
+
+/// Sets the access and modification time of `path` without following a symbolic link.
+pub fn set_times(path: &str, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+	with_relative_filename(path, |path| {
+		FILESYSTEM
+			.get()
+			.ok_or(Errno::Inval)?
+			.set_times(path, atime, mtime)
 	})
 }
 

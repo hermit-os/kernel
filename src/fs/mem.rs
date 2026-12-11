@@ -302,6 +302,25 @@ pub(crate) struct RomFile {
 }
 
 impl VfsNode for RomFile {
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		if !path.is_empty() {
+			return Err(Errno::Notdir);
+		}
+
+		block_on(
+			async {
+				set_times(&mut *self.data.attr.write().await, atime, mtime);
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn get_kind(&self) -> NodeKind {
 		NodeKind::File
 	}
@@ -358,6 +377,25 @@ pub(crate) struct RamFile {
 }
 
 impl VfsNode for RamFile {
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		if !path.is_empty() {
+			return Err(Errno::Notdir);
+		}
+
+		block_on(
+			async {
+				set_times(&mut self.data.write().await.attr, atime, mtime);
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn get_kind(&self) -> NodeKind {
 		NodeKind::File
 	}
@@ -636,6 +674,32 @@ impl VfsNode for MemDirectory {
 
 	fn get_file_attributes(&self) -> io::Result<FileAttr> {
 		block_on(async { Ok(*self.attr.read().await) }, None)
+	}
+
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		let (component, rest) = path.split_once('/').unwrap_or((path, ""));
+
+		block_on(
+			async {
+				if component.is_empty() {
+					set_times(&mut *self.attr.write().await, atime, mtime);
+					return Ok(());
+				}
+
+				let inner = self.inner.read().await;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
+				if !rest.is_empty() && node.get_kind() != NodeKind::Directory {
+					return Err(Errno::Notdir);
+				}
+				node.traverse_set_times(rest, atime, mtime)
+			},
+			None,
+		)
 	}
 
 	fn traverse_mkdir(&self, path: &str, mode: AccessPermission) -> io::Result<()> {
@@ -1105,5 +1169,17 @@ mod tests {
 		let attr = block_on(async { obj.read().await.fstat().await }, None).unwrap();
 		assert_eq!(pair(attr.st_mtim), (30, 1));
 		assert_eq!(pair(root.traverse_stat("d").unwrap().st_mtim), (30, 1));
+	}
+
+	#[test]
+	fn set_times_path() {
+		let root = root();
+		assert!(root.traverse_create_file("f", &[], MODE).is_ok());
+		assert!(root.traverse_set_times("f", Some(ts(50, 3)), None).is_ok());
+		assert_eq!(pair(root.traverse_stat("f").unwrap().st_atim), (50, 3));
+		assert!(root.traverse_mkdir("d", MODE).is_ok());
+		assert!(root.traverse_set_times("d", None, Some(ts(60, 4))).is_ok());
+		assert_eq!(pair(root.traverse_stat("d").unwrap().st_mtim), (60, 4));
+		assert!(root.traverse_set_times("d/f", None, None).is_err());
 	}
 }
