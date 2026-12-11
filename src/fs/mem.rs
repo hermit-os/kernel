@@ -125,6 +125,8 @@ pub struct RamFileInterface {
 	pos: Mutex<usize>,
 	/// File content
 	inner: Arc<RwLock<RamFileInner>>,
+	/// Flags the file was opened with
+	opt: OpenOption,
 }
 
 impl ObjectInterface for RamFileInterface {
@@ -142,6 +144,10 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+		if !self.opt.is_readable() {
+			return Err(Errno::Badf);
+		}
+
 		{
 			let microseconds = arch::kernel::systemtime::now_micros();
 			let t = timespec::from_usec(microseconds as i64);
@@ -170,11 +176,19 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Badf);
+		}
+
 		let microseconds = arch::kernel::systemtime::now_micros();
 		let t = timespec::from_usec(microseconds as i64);
 		let mut guard = self.inner.write().await;
 		let mut pos_guard = self.pos.lock().await;
-		let pos = *pos_guard;
+		let pos = if self.opt.contains(OpenOption::O_APPEND) {
+			guard.data.len()
+		} else {
+			*pos_guard
+		};
 
 		let end = pos.checked_add(buf.len()).ok_or(Errno::Fbig)?;
 		if end > guard.data.len() {
@@ -232,6 +246,10 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Inval);
+		}
+
 		let mut guard = self.inner.write().await;
 		guard.data.resize(size, 0);
 		guard.attr.st_size = size as i64;
@@ -246,10 +264,11 @@ impl ObjectInterface for RamFileInterface {
 }
 
 impl RamFileInterface {
-	pub fn new(inner: Arc<RwLock<RamFileInner>>) -> Self {
+	pub fn new(inner: Arc<RwLock<RamFileInner>>, opt: OpenOption) -> Self {
 		Self {
 			pos: Mutex::new(0),
 			inner,
+			opt,
 		}
 	}
 }
@@ -264,7 +283,7 @@ impl VfsNode for RomFile {
 		NodeKind::File
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
 			RomFileInterface::new(self.data.clone()).into(),
 		)))
@@ -320,9 +339,21 @@ impl VfsNode for RamFile {
 		NodeKind::File
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
+		if opt.contains(OpenOption::O_TRUNC) && opt.is_writable() {
+			block_on(
+				async {
+					let mut guard = self.data.write().await;
+					guard.data.clear();
+					guard.attr.st_size = 0;
+					Ok(())
+				},
+				None,
+			)?;
+		}
+
 		Ok(Arc::new(RwLock::new(
-			RamFileInterface::new(self.data.clone()).into(),
+			RamFileInterface::new(self.data.clone(), opt).into(),
 		)))
 	}
 
@@ -529,12 +560,15 @@ impl MemDirectory {
 			if opt.contains(OpenOption::O_CREAT) {
 				let file = Box::new(RamFile::new(mode));
 				inner.insert(component.to_owned(), file.clone());
-				let file = Arc::new(RwLock::new(RamFileInterface::new(file.data.clone()).into()));
-				return Ok(file);
+				return file.get_object(opt);
 			}
 
 			return Err(Errno::Noent);
 		};
+
+		if opt.contains(OpenOption::O_CREAT | OpenOption::O_EXCL) {
+			return Err(Errno::Exist);
+		}
 
 		if opt.contains(OpenOption::O_DIRECTORY) && file.get_kind() != NodeKind::Directory {
 			return Err(Errno::Notdir);
@@ -544,7 +578,7 @@ impl MemDirectory {
 			return Err(Errno::Noent);
 		}
 
-		file.get_object()
+		file.get_object(opt)
 	}
 }
 
@@ -553,7 +587,7 @@ impl VfsNode for MemDirectory {
 		NodeKind::Directory
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
 			MemDirectoryInterface::new(self.inner.clone()).into(),
 		)))
