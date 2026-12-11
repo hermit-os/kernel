@@ -125,6 +125,8 @@ pub struct RamFileInterface {
 	pos: Mutex<usize>,
 	/// File content
 	inner: Arc<RwLock<RamFileInner>>,
+	/// Flags the file was opened with
+	opt: OpenOption,
 }
 
 impl ObjectInterface for RamFileInterface {
@@ -142,6 +144,10 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+		if !self.opt.is_readable() {
+			return Err(Errno::Badf);
+		}
+
 		{
 			let microseconds = arch::kernel::systemtime::now_micros();
 			let t = timespec::from_usec(microseconds as i64);
@@ -170,6 +176,10 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Badf);
+		}
+
 		let microseconds = arch::kernel::systemtime::now_micros();
 		let t = timespec::from_usec(microseconds as i64);
 		let mut guard = self.inner.write().await;
@@ -232,6 +242,10 @@ impl ObjectInterface for RamFileInterface {
 	}
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Inval);
+		}
+
 		let mut guard = self.inner.write().await;
 		guard.data.resize(size, 0);
 		guard.attr.st_size = size as i64;
@@ -246,10 +260,11 @@ impl ObjectInterface for RamFileInterface {
 }
 
 impl RamFileInterface {
-	pub fn new(inner: Arc<RwLock<RamFileInner>>) -> Self {
+	pub fn new(inner: Arc<RwLock<RamFileInner>>, opt: OpenOption) -> Self {
 		Self {
 			pos: Mutex::new(0),
 			inner,
+			opt,
 		}
 	}
 }
@@ -320,9 +335,9 @@ impl VfsNode for RamFile {
 		NodeKind::File
 	}
 
-	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
-			RamFileInterface::new(self.data.clone()).into(),
+			RamFileInterface::new(self.data.clone(), opt).into(),
 		)))
 	}
 
@@ -529,8 +544,7 @@ impl MemDirectory {
 			if opt.contains(OpenOption::O_CREAT) {
 				let file = Box::new(RamFile::new(mode));
 				inner.insert(component.to_owned(), file.clone());
-				let file = Arc::new(RwLock::new(RamFileInterface::new(file.data.clone()).into()));
-				return Ok(file);
+				return file.get_object(opt);
 			}
 
 			return Err(Errno::Noent);
