@@ -358,7 +358,7 @@ impl VfsNode for UhyveDirectory {
 	}
 
 	/// Determines the syscall interface
-	fn get_object(&self) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
 		let path = CString::new(self.prefix.clone()).unwrap();
 		let mut open_params = OpenParams {
 			name: GuestPhysAddr::new(

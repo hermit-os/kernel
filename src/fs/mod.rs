@@ -68,7 +68,7 @@ pub(crate) trait VfsNode: Send + Sync + fmt::Debug {
 	}
 
 	/// Determines the syscall interface
-	fn get_object(&self) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
 		Err(Errno::Nosys)
 	}
 

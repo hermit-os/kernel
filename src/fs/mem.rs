@@ -264,7 +264,7 @@ impl VfsNode for RomFile {
 		NodeKind::File
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
 			RomFileInterface::new(self.data.clone()).into(),
 		)))
@@ -320,7 +320,7 @@ impl VfsNode for RamFile {
 		NodeKind::File
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
 			RamFileInterface::new(self.data.clone()).into(),
 		)))
@@ -544,7 +544,7 @@ impl MemDirectory {
 			return Err(Errno::Noent);
 		}
 
-		file.get_object()
+		file.get_object(opt)
 	}
 }
 
@@ -553,7 +553,7 @@ impl VfsNode for MemDirectory {
 		NodeKind::Directory
 	}
 
-	fn get_object(&self) -> io::Result<Arc<RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
 			MemDirectoryInterface::new(self.inner.clone()).into(),
 		)))
