@@ -778,7 +778,7 @@ impl VfsNode for VfatDirectory {
 				};
 
 				Ok(Arc::new(async_lock::RwLock::new(
-					VfatFileHandle::new(full.clone(), pos).into(),
+					VfatFileHandle::new(full.clone(), pos, opt).into(),
 				)))
 			},
 			None,
@@ -794,6 +794,7 @@ impl VfsNode for VfatDirectory {
 pub(crate) struct VfatFileHandle {
 	path: String,
 	state: async_lock::Mutex<FileState>,
+	opt: OpenOption,
 }
 
 struct FileState {
@@ -815,16 +816,21 @@ impl core::fmt::Debug for VfatFileHandle {
 }
 
 impl VfatFileHandle {
-	pub fn new(path: String, pos: u64) -> Self {
+	pub fn new(path: String, pos: u64, opt: OpenOption) -> Self {
 		Self {
 			path,
 			state: async_lock::Mutex::new(FileState { pos, reader: None }),
+			opt,
 		}
 	}
 }
 
 impl ObjectInterface for VfatFileHandle {
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+		if !self.opt.is_readable() {
+			return Err(Errno::Badf);
+		}
+
 		let volume = volume().await?;
 		let mut state = self.state.lock().await;
 		let generation = GENERATION.load(Ordering::Relaxed);
@@ -858,6 +864,10 @@ impl ObjectInterface for VfatFileHandle {
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Badf);
+		}
+
 		if buf.is_empty() {
 			return Ok(0);
 		}
@@ -939,6 +949,10 @@ impl ObjectInterface for VfatFileHandle {
 	}
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
+		if !self.opt.is_writable() {
+			return Err(Errno::Inval);
+		}
+
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
 
