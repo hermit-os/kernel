@@ -18,6 +18,7 @@ const O_WRONLY: i32 = 0o1;
 const O_CREAT: i32 = 0o100;
 const O_EXCL: i32 = 0o200;
 const O_TRUNC: i32 = 0o1000;
+const O_APPEND: i32 = 0o2000;
 
 const SEEK_SET: i32 = 0;
 
@@ -101,6 +102,20 @@ fn trunc_existing() {
 	assert!(fd >= 0);
 	assert_eq!(file_size(fd), 0);
 	assert_eq!(sys_close(fd), 0);
+}
+
+#[test_case]
+fn append_writes_at_end() {
+	create_with(c"/tmp/oo_append", b"abc");
+
+	let fd = open(c"/tmp/oo_append", O_WRONLY | O_APPEND);
+	assert!(fd >= 0);
+	assert_eq!(write(fd, b"d"), 1);
+	assert_eq!(sys_lseek(fd, 0, SEEK_SET), 0);
+	assert_eq!(write(fd, b"e"), 1);
+	assert_eq!(sys_close(fd), 0);
+
+	assert_contents(c"/tmp/oo_append", b"abcde");
 }
 
 #[test_case]

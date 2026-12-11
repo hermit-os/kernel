@@ -184,7 +184,11 @@ impl ObjectInterface for RamFileInterface {
 		let t = timespec::from_usec(microseconds as i64);
 		let mut guard = self.inner.write().await;
 		let mut pos_guard = self.pos.lock().await;
-		let pos = *pos_guard;
+		let pos = if self.opt.contains(OpenOption::O_APPEND) {
+			guard.data.len()
+		} else {
+			*pos_guard
+		};
 
 		let end = pos.checked_add(buf.len()).ok_or(Errno::Fbig)?;
 		if end > guard.data.len() {
