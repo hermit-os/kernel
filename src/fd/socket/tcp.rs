@@ -293,7 +293,9 @@ impl ObjectInterface for Socket {
 
 		future::poll_fn(|cx| {
 			self.with(|socket| match socket.state() {
-				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Fault)),
+				// smoltcp closes the socket when the peer answers the SYN with a RST,
+				// i.e., when nothing listens on the remote port.
+				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Connrefused)),
 				tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
 				tcp::State::SynSent | tcp::State::SynReceived => {
 					socket.register_send_waker(cx.waker());
