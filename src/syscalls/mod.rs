@@ -123,6 +123,24 @@ pub(crate) fn shutdown(arg: i32) -> ! {
 
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_link(old: *const c_char, new: *const c_char) -> i32 {
+	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
+	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+
+	fs::link(old, new).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_rename(old: *const c_char, new: *const c_char) -> i32 {
+	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
+	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+
+	fs::rename(old, new).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_unlink(name: *const c_char) -> i32 {
 	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
 

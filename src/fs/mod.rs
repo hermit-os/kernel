@@ -87,6 +87,29 @@ pub(crate) trait VfsNode: Send + Sync + fmt::Debug {
 		Err(Errno::Nosys)
 	}
 
+	/// Renames `old` to `new`, both relative to this node
+	fn traverse_rename(&self, _old: &str, _new: &str) -> io::Result<()> {
+		Err(Errno::Nosys)
+	}
+
+	/// Creates the hard link `new` to `old`, both relative to this node
+	fn traverse_link(&self, _old: &str, _new: &str) -> io::Result<()> {
+		Err(Errno::Nosys)
+	}
+
+	/// Returns a new node, which refers to the same file as `path`
+	fn traverse_link_node(&self, _path: &str) -> io::Result<Box<dyn VfsNode>> {
+		Err(Errno::Xdev)
+	}
+
+	/// Inserts `node`, which was returned by `traverse_link_node`, at `path`
+	fn traverse_insert_link(&self, _path: &str, _node: Box<dyn VfsNode>) -> io::Result<()> {
+		Err(Errno::Xdev)
+	}
+
+	/// Changes the number of hard links to this node by `delta`
+	fn update_nlink(&self, _delta: i64) {}
+
 	/// Opens a directory
 	fn traverse_readdir(&self, _path: &str) -> io::Result<Vec<DirectoryEntry>> {
 		Err(Errno::Nosys)
@@ -211,6 +234,26 @@ impl Filesystem {
 		let path = path.strip_prefix('/').unwrap_or(path);
 
 		self.root.traverse_unlink(path)
+	}
+
+	/// Renames a file or directory
+	pub fn rename(&self, old: &str, new: &str) -> io::Result<()> {
+		debug!("Renaming {old} to {new}");
+
+		let old = old.strip_prefix('/').unwrap_or(old);
+		let new = new.strip_prefix('/').unwrap_or(new);
+
+		self.root.traverse_rename(old, new)
+	}
+
+	/// Creates the hard link `new` to `old`
+	pub fn link(&self, old: &str, new: &str) -> io::Result<()> {
+		debug!("Linking {new} to {old}");
+
+		let old = old.strip_prefix('/').unwrap_or(old);
+		let new = new.strip_prefix('/').unwrap_or(new);
+
+		self.root.traverse_link(old, new)
 	}
 
 	/// Remove directory given by path
@@ -419,6 +462,24 @@ pub fn create_file(name: &str, data: &'static [u8], mode: AccessPermission) -> i
 pub fn remove_dir(path: &str) -> io::Result<()> {
 	with_relative_filename(path, |path| {
 		FILESYSTEM.get().ok_or(Errno::Inval)?.rmdir(path)
+	})
+}
+
+/// Creates the hard link `new` to the file `old`.
+pub fn link(old: &str, new: &str) -> io::Result<()> {
+	with_relative_filename(old, |old| {
+		with_relative_filename(new, |new| {
+			FILESYSTEM.get().ok_or(Errno::Inval)?.link(old, new)
+		})
+	})
+}
+
+/// Renames a file or directory, replacing `new` if it exists.
+pub fn rename(old: &str, new: &str) -> io::Result<()> {
+	with_relative_filename(old, |old| {
+		with_relative_filename(new, |new| {
+			FILESYSTEM.get().ok_or(Errno::Inval)?.rename(old, new)
+		})
 	})
 }
 
