@@ -225,6 +225,18 @@ bitflags! {
 	}
 }
 
+impl OpenOption {
+	/// Returns `true` if the access mode allows reading.
+	pub(crate) fn is_readable(self) -> bool {
+		!self.contains(Self::O_WRONLY)
+	}
+
+	/// Returns `true` if the access mode allows writing.
+	pub(crate) fn is_writable(self) -> bool {
+		self.intersects(Self::O_WRONLY | Self::O_RDWR)
+	}
+}
+
 bitflags! {
 	/// Options for checking file permissions or existence
 	#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]

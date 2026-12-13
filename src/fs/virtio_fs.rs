@@ -1223,7 +1223,7 @@ impl VfsNode for VirtioFsDirectory {
 		Ok(self.attr)
 	}
 
-	fn get_object(&self) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
+	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<async_lock::RwLock<Fd>>> {
 		Ok(Arc::new(async_lock::RwLock::new(
 			VirtioFsDirectoryHandle::new(self.prefix.clone()).into(),
 		)))
