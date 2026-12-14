@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "hermit")]
 use hermit as _;
+use socket2::{Domain, Socket, Type};
 
 const TO_SEND: &[u8] = b"hello loopback";
 
@@ -112,6 +113,31 @@ fn read_vectored(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+/// A socket bound before `connect` must connect from the bound address and port.
+fn bound_connect(addr: SocketAddr, local: SocketAddr) -> io::Result<()> {
+	let listener = TcpListener::bind(addr)?;
+	let t = thread::spawn(move || -> io::Result<SocketAddr> {
+		let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+		socket.bind(&local.into())?;
+		socket.connect(&addr.into())?;
+		let mut client = TcpStream::from(socket);
+		let local_addr = client.local_addr()?;
+		client.shutdown(Shutdown::Write)?;
+		client.read_to_end(&mut Vec::new())?;
+		Ok(local_addr)
+	});
+
+	let (mut socket, peer) = listener.accept()?;
+	socket.read_to_end(&mut Vec::new())?;
+	drop(socket);
+
+	let local_addr = t.join().unwrap()?;
+	assert_eq!(local_addr, local);
+	assert_eq!(peer, local);
+	eprintln!("bound connect on {addr}: ok");
+	Ok(())
+}
+
 fn main() -> io::Result<()> {
 	for addr in [
 		SocketAddr::from((Ipv4Addr::LOCALHOST, 9975)),
@@ -150,6 +176,19 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9977)),
 	] {
 		read_vectored(addr)?;
+	}
+
+	for (addr, local) in [
+		(
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9979)),
+		),
+		(
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9979)),
+		),
+	] {
+		bound_connect(addr, local)?;
 	}
 
 	Ok(())

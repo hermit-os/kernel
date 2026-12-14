@@ -2412,6 +2412,7 @@ name = "loopback"
 version = "0.0.0"
 dependencies = [
  "hermit",
+ "socket2",
 ]
 
 [[package]]
