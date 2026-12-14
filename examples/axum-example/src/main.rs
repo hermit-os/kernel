@@ -154,7 +154,7 @@ a {{ color: #0969da; }}
 </style>
 </head>
 <body>
-<h1>Hello from Hermit</h1>
+<h1>Hello from Hermit 🦀</h1>
 <p class="lead">This page is served by an <a href="https://github.com/tokio-rs/axum">axum</a> web server running directly on the <a href="https://hermit-os.org">Hermit</a> unikernel, without a Linux kernel underneath.</p>
 <table>
 {table}</table>
