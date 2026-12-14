@@ -298,6 +298,16 @@ async fn network_run() {
 	.await;
 }
 
+/// Starts a DNS query, which fails if the network or a DNS server is not available.
+#[cfg(feature = "dns")]
+pub(crate) fn start_dns_query(name: &str, query_type: DnsQueryType) -> io::Result<QueryHandle> {
+	let mut guard = NIC.lock();
+	let nic = guard.as_nic_mut().map_err(|_| Errno::Netdown)?;
+	let query = nic.start_query(name, query_type)?;
+	nic.poll_common(now());
+	Ok(query)
+}
+
 #[cfg(feature = "dns")]
 pub(crate) async fn get_query_result(query: QueryHandle) -> io::Result<Vec<IpAddress>> {
 	future::poll_fn(|cx| {
@@ -307,7 +317,7 @@ pub(crate) async fn get_query_result(query: QueryHandle) -> io::Result<Vec<IpAdd
 			return Poll::Pending;
 		};
 
-		let nic = guard.as_nic_mut().unwrap();
+		let nic = guard.as_nic_mut().map_err(|_| Errno::Netdown)?;
 		let socket = nic.get_mut_dns_socket()?;
 		match socket.get_query_result(query) {
 			Ok(addrs) => {
