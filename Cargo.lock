@@ -439,6 +439,8 @@ name = "axum-example"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "built",
+ "chrono",
  "hermit",
  "serde",
  "tokio",
