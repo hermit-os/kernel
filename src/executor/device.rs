@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-#[cfg(feature = "dns")]
+#[cfg(any(feature = "dns", feature = "tcp"))]
 use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv6Addr};
 
@@ -233,6 +233,8 @@ impl<'a> NetworkInterface<'a> {
 			dhcp_handle,
 			#[cfg(feature = "dns")]
 			dns_handle,
+			#[cfg(feature = "tcp")]
+			closing_tcp_handles: Vec::new(),
 		}))
 	}
 }
