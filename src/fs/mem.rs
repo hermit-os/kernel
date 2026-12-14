@@ -486,6 +486,52 @@ impl MemDirectory {
 		}
 	}
 
+	/// Moves `old` to `new` with the semantics of rename(2). `new` may be in
+	/// another directory, but on another file system, `EXDEV` is returned.
+	fn move_entry(&self, old: &str, new: &str) -> io::Result<()> {
+		let is_dir = |attr: &FileAttr| attr.st_mode.contains(AccessPermission::S_IFDIR);
+		let components = |path: &str| -> Vec<String> {
+			path.split('/')
+				.filter(|component| !component.is_empty())
+				.map(str::to_owned)
+				.collect()
+		};
+
+		let source_is_dir = is_dir(&self.traverse_lstat(old)?);
+		if (old.ends_with('/') || new.ends_with('/')) && !source_is_dir {
+			return Err(Errno::Notdir);
+		}
+		if components(old) == components(new) {
+			return Ok(());
+		}
+		// A directory cannot be moved into itself.
+		if source_is_dir && components(new).starts_with(&components(old)) {
+			return Err(Errno::Inval);
+		}
+
+		match self.traverse_lstat(new) {
+			Ok(target) => match (source_is_dir, is_dir(&target)) {
+				(false, true) => return Err(Errno::Isdir),
+				(true, false) => return Err(Errno::Notdir),
+				(true, true) if !self.traverse_readdir(new)?.is_empty() => {
+					return Err(Errno::Notempty);
+				}
+				_ => {}
+			},
+			Err(Errno::Noent) => {}
+			Err(err) => return Err(err),
+		}
+
+		let mut node = Some(self.traverse_detach(old)?);
+		match self.traverse_attach(new, &mut node) {
+			Ok(_) => Ok(()),
+			Err(err) => {
+				self.traverse_attach(old, &mut node)?;
+				Err(err)
+			}
+		}
+	}
+
 	#[cfg(feature = "initramfs")]
 	pub fn try_extend_from_image(&self, image: &'static [u8]) -> io::Result<()> {
 		let tar_archive_ref = tar_no_std::TarArchiveRef::new(image).map_err(|e| {
@@ -685,53 +731,77 @@ impl VfsNode for MemDirectory {
 	}
 
 	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
-		block_on(
-			async {
-				let (old_component, old_rest) = old.split_once('/').unwrap_or((old, ""));
-				let (new_component, new_rest) = new.split_once('/').unwrap_or((new, ""));
-				if old_component.is_empty() || new_component.is_empty() {
-					return Err(Errno::Inval);
-				}
+		let (old_component, old_rest) = old.split_once('/').unwrap_or((old, ""));
+		let (new_component, new_rest) = new.split_once('/').unwrap_or((new, ""));
+		if old_component.is_empty() || new_component.is_empty() {
+			return Err(Errno::Inval);
+		}
 
-				if !old_rest.is_empty() && !new_rest.is_empty() && old_component == new_component {
+		// Both paths are below the same entry, which may be another file system.
+		if !old_rest.is_empty() && !new_rest.is_empty() && old_component == new_component {
+			return block_on(
+				async {
 					let inner = self.inner.read().await;
 					let directory = inner.get(old_component).ok_or(Errno::Noent)?;
 					if directory.get_kind() != NodeKind::Directory {
 						return Err(Errno::Notdir);
 					}
-					return directory.traverse_rename(old_rest, new_rest);
-				}
+					directory.traverse_rename(old_rest, new_rest)
+				},
+				None,
+			);
+		}
 
-				// Moving between directories is not supported yet.
-				if !old_rest.is_empty() || !new_rest.is_empty() {
-					return Err(Errno::Xdev);
-				}
+		self.move_entry(old, new)
+	}
 
-				let mut guard = self.inner.write().await;
-				let kind = guard.get(old_component).ok_or(Errno::Noent)?.get_kind();
-				if (old.ends_with('/') || new.ends_with('/')) && kind != NodeKind::Directory {
-					return Err(Errno::Notdir);
-				}
-				if old_component == new_component {
-					return Ok(());
-				}
+	fn traverse_detach(&self, path: &str) -> io::Result<Box<dyn VfsNode>> {
+		let (component, rest) = path.split_once('/').unwrap_or((path, ""));
 
-				if let Some(target) = guard.get(new_component) {
-					match (kind, target.get_kind()) {
-						(NodeKind::File, NodeKind::Directory) => return Err(Errno::Isdir),
-						(NodeKind::Directory, NodeKind::File) => return Err(Errno::Notdir),
-						(NodeKind::Directory, NodeKind::Directory)
-							if !target.traverse_readdir("")?.is_empty() =>
-						{
-							return Err(Errno::Notempty);
-						}
-						_ => {}
+		block_on(
+			async {
+				if !rest.is_empty() {
+					let inner = self.inner.read().await;
+					let directory = inner.get(component).ok_or(Errno::Noent)?;
+					if directory.get_kind() != NodeKind::Directory {
+						return Err(Errno::Notdir);
 					}
+					return directory.traverse_detach(rest);
 				}
 
-				let node = guard.remove(old_component).unwrap();
-				guard.insert(new_component.to_owned(), node);
-				Ok(())
+				self.inner
+					.write()
+					.await
+					.remove(component)
+					.ok_or(Errno::Noent)
+			},
+			None,
+		)
+	}
+
+	fn traverse_attach(
+		&self,
+		path: &str,
+		node: &mut Option<Box<dyn VfsNode>>,
+	) -> io::Result<Option<Box<dyn VfsNode>>> {
+		let (component, rest) = path.split_once('/').unwrap_or((path, ""));
+		if component.is_empty() {
+			return Err(Errno::Inval);
+		}
+
+		block_on(
+			async {
+				if !rest.is_empty() {
+					let inner = self.inner.read().await;
+					let directory = inner.get(component).ok_or(Errno::Noent)?;
+					if directory.get_kind() != NodeKind::Directory {
+						return Err(Errno::Notdir);
+					}
+					return directory.traverse_attach(rest, node);
+				}
+
+				let node = node.take().ok_or(Errno::Inval)?;
+				Ok(self.inner.write().await.insert(component.to_owned(), node))
 			},
 			None,
 		)
@@ -768,7 +838,7 @@ impl VfsNode for MemDirectory {
 			async {
 				let (component, rest) = path.split_once("/").unwrap_or((path, ""));
 				let inner = self.inner.read().await;
-				let node = inner.get(component).ok_or(Errno::Badf)?;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
 
 				if !rest.is_empty() {
 					if node.get_kind() == NodeKind::File {
@@ -789,7 +859,7 @@ impl VfsNode for MemDirectory {
 			async {
 				let (component, rest) = path.split_once("/").unwrap_or((path, ""));
 				let inner = self.inner.read().await;
-				let node = inner.get(component).ok_or(Errno::Badf)?;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
 
 				if !rest.is_empty() {
 					if node.get_kind() == NodeKind::File {
@@ -1001,12 +1071,59 @@ mod tests {
 	}
 
 	#[test]
-	fn rename_cross_dir_fails() {
+	fn rename_cross_dir() {
 		let root = root();
 		assert!(root.traverse_mkdir("x", MODE).is_ok());
 		assert!(root.traverse_mkdir("y", MODE).is_ok());
 		assert!(root.traverse_create_file("x/a", &[], MODE).is_ok());
-		assert_eq!(root.traverse_rename("x/a", "y/a"), Err(Errno::Xdev));
+		assert!(root.traverse_rename("x/a", "y/b").is_ok());
+		assert!(root.traverse_readdir("x").unwrap().is_empty());
+		assert_eq!(names(&root.traverse_readdir("y").unwrap()), ["b"]);
+
+		assert!(root.traverse_rename("x", "y/x").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["y"]);
+		assert_eq!(names(&root.traverse_readdir("y").unwrap()), ["b", "x"]);
+	}
+
+	#[test]
+	fn rename_cross_dir_errors() {
+		let root = root();
+		assert!(root.traverse_mkdir("x", MODE).is_ok());
+		assert!(root.traverse_mkdir("x/d", MODE).is_ok());
+		assert!(root.traverse_mkdir("y", MODE).is_ok());
+		assert!(root.traverse_create_file("y/f", &[], MODE).is_ok());
+		assert!(root.traverse_mkdir("y/e", MODE).is_ok());
+		assert!(root.traverse_create_file("y/e/g", &[], MODE).is_ok());
+
+		assert_eq!(root.traverse_rename("x", "x/d/x"), Err(Errno::Inval));
+		assert_eq!(root.traverse_rename("x/d", "y/f"), Err(Errno::Notdir));
+		assert_eq!(root.traverse_rename("y/f", "x/d"), Err(Errno::Isdir));
+		assert_eq!(root.traverse_rename("x/d", "y/e"), Err(Errno::Notempty));
+		assert_eq!(root.traverse_rename("x/missing", "y/z"), Err(Errno::Noent));
+		assert_eq!(root.traverse_rename("y/f/", "x/f"), Err(Errno::Notdir));
+		assert_eq!(names(&root.traverse_readdir("x").unwrap()), ["d"]);
+		assert_eq!(names(&root.traverse_readdir("y").unwrap()), ["e", "f"]);
+	}
+
+	#[test]
+	fn rename_cross_dir_replaces_file() {
+		let root = root();
+		assert!(root.traverse_mkdir("x", MODE).is_ok());
+		assert!(root.traverse_create_file("x/a", &[], MODE).is_ok());
+		assert!(root.traverse_create_file("b", &[], MODE).is_ok());
+		assert!(root.traverse_rename("x/a", "b").is_ok());
+		assert!(root.traverse_readdir("x").unwrap().is_empty());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["b", "x"]);
+	}
+
+	#[test]
+	fn rename_to_itself_nonempty_dir() {
+		let root = root();
+		assert!(root.traverse_mkdir("d", MODE).is_ok());
+		assert!(root.traverse_create_file("d/f", &[], MODE).is_ok());
+		assert!(root.traverse_rename("d", "d").is_ok());
+		assert!(root.traverse_rename("d/", "d").is_ok());
+		assert_eq!(names(&root.traverse_readdir("d").unwrap()), ["f"]);
 	}
 
 	#[test]

@@ -92,6 +92,21 @@ pub(crate) trait VfsNode: Send + Sync + fmt::Debug {
 		Err(Errno::Nosys)
 	}
 
+	/// Removes `path` from its directory and returns its node
+	fn traverse_detach(&self, _path: &str) -> io::Result<Box<dyn VfsNode>> {
+		Err(Errno::Xdev)
+	}
+
+	/// Inserts the node in `node` at `path` and returns the node it replaces.
+	/// On failure, `node` is left unchanged.
+	fn traverse_attach(
+		&self,
+		_path: &str,
+		_node: &mut Option<Box<dyn VfsNode>>,
+	) -> io::Result<Option<Box<dyn VfsNode>>> {
+		Err(Errno::Xdev)
+	}
+
 	/// Opens a directory
 	fn traverse_readdir(&self, _path: &str) -> io::Result<Vec<DirectoryEntry>> {
 		Err(Errno::Nosys)
