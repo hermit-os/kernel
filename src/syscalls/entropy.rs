@@ -31,7 +31,11 @@ unsafe fn read_entropy(buf: *mut u8, len: usize, flags: u32) -> isize {
 	};
 	let buf = init_buf::init_buf(buf);
 
-	entropy_result(entropy::read(buf, flags))
+	let result = entropy::read(buf, flags);
+	if let Err(err) = result {
+		error!("Cannot supply secure entropy: {err:?}. Configure a hardware RNG or virtio-rng.");
+	}
+	entropy_result(result)
 }
 
 fn entropy_result(result: io::Result<usize>) -> isize {
