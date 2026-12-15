@@ -536,7 +536,7 @@ impl<'a> NetworkInterface<'a> {
 	}
 }
 
-#[cfg(all(test, feature = "dhcpv4"))]
+#[cfg(all(test, not(target_os = "none"), feature = "dhcpv4"))]
 mod dhcp_tests {
 	use smoltcp::iface::{Config, Interface};
 	use smoltcp::phy::{Loopback, Medium};
