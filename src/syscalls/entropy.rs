@@ -6,8 +6,7 @@ use hermit_sync::TicketMutex;
 use crate::arch::kernel::processor;
 use crate::entropy::{self, Flags};
 use crate::errno::Errno;
-use crate::init_buf;
-use crate::io;
+use crate::{init_buf, io};
 
 static PARK_MILLER_LEHMER_SEED: TicketMutex<u32> = TicketMutex::new(0);
 const RAND_MAX: u64 = 0x7fff_ffff;
@@ -119,7 +118,7 @@ pub(crate) fn init_entropy() {
 	*PARK_MILLER_LEHMER_SEED.lock() = seed;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "none")))]
 mod tests {
 	use super::*;
 
