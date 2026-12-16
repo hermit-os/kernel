@@ -175,12 +175,29 @@ jobs:
       run: cp target/x86_64-unknown-hermit/release/axum-example .
     - name: Create dockerfile for axum
       run: |
+        cat << 'END' > start-axum.sh
+        #!/bin/sh
+        set -eu
+        exec qemu-system-x86_64 \
+          -display none -serial stdio \
+          -accel kvm -accel tcg -cpu "${QEMU_CPU:-max}" \
+          -smp "${QEMU_SMP:-1}" -m "${QEMU_MEMORY:-1024M}" \
+          -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+          -netdev user,id=net0,hostfwd=tcp::9975-:9975 \
+          -device virtio-net-pci,netdev=net0,disable-legacy=on,romfile= \
+          -kernel /hermit/hermit-loader-multiboot \
+          -initrd /hermit/axum-example \
+          "$@"
+        END
+        chmod 0755 start-axum.sh
         cat << END > Dockerfile
-        FROM ghcr.io/hermit-os/hermit_env:latest
-        COPY hermit-loader-x86_64-multiboot hermit/hermit-loader-multiboot
-        COPY hermit-loader-x86_64-linux hermit/hermit-loader-linux
-        COPY axum-example hermit/axum-example
-        CMD ["/hermit/axum-example"]
+        FROM alpine:latest
+        RUN apk add --no-cache qemu-system-x86_64
+        COPY hermit-loader-x86_64-multiboot /hermit/hermit-loader-multiboot
+        COPY axum-example /hermit/axum-example
+        COPY start-axum.sh /usr/local/bin/start-axum
+        EXPOSE 9975
+        ENTRYPOINT ["/usr/local/bin/start-axum"]
         END
     - name: Build and push container
       uses: docker/build-push-action@v7
