@@ -28,8 +28,15 @@ pub(crate) struct CoreLocal {
 	scheduler: Cell<*mut PerCoreScheduler>,
 	/// Task State Segment (TSS) allocated for this CPU Core.
 	pub tss: Cell<*mut TaskStateSegment>,
-	/// Start address of the kernel stack
-	pub kernel_stack: RefCell<Option<StackAllocation>>,
+	/// Top of the current task's kernel stack, loaded into `rsp` on kernel entry.
+	///
+	/// Always equal to the TSS's `privilege_stack_table[0]`.
+	pub kernel_stack: Cell<*mut u8>,
+	/// The boot stack allocation of this core, which the Idle task runs on.
+	///
+	/// Only read by `TaskStacks::from_boot_stacks`. It is not necessarily the
+	/// current kernel stack; see [`Self::kernel_stack`] for that.
+	pub boot_stack_alloc: RefCell<Option<StackAllocation>>,
 	pub interrupt_stack_allocs: [RefCell<Option<StackAllocation>>; IST_ENTRIES],
 	/// Interface to the interrupt counters
 	irq_statistics: &'static IrqStatistics,
@@ -58,7 +65,8 @@ impl CoreLocal {
 			core_id,
 			scheduler: Cell::new(ptr::null_mut()),
 			tss: Cell::new(ptr::null_mut()),
-			kernel_stack: RefCell::new(None),
+			kernel_stack: Cell::new(ptr::null_mut()),
+			boot_stack_alloc: RefCell::new(None),
 			interrupt_stack_allocs: [const { RefCell::new(None) }; IST_ENTRIES],
 			irq_statistics,
 			ex: StaticLocalExecutor::new(),
