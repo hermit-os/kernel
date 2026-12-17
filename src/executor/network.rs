@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-#[cfg(feature = "dns")]
+#[cfg(any(feature = "dns", feature = "tcp"))]
 use alloc::vec::Vec;
 use core::future;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
@@ -103,6 +103,11 @@ pub(crate) struct NetworkInterface<'a> {
 	pub(super) dhcp_handle: Option<SocketHandle>,
 	#[cfg(feature = "dns")]
 	pub(super) dns_handle: Option<SocketHandle>,
+	/// TCP sockets that the application has closed, but whose connection is
+	/// still shutting down. They are removed once they are no longer active,
+	/// i.e., in CLOSED or TIME-WAIT.
+	#[cfg(feature = "tcp")]
+	pub(super) closing_tcp_handles: Vec<SocketHandle>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -298,6 +303,16 @@ async fn network_run() {
 	.await;
 }
 
+/// Starts a DNS query, which fails if the network or a DNS server is not available.
+#[cfg(feature = "dns")]
+pub(crate) fn start_dns_query(name: &str, query_type: DnsQueryType) -> io::Result<QueryHandle> {
+	let mut guard = NIC.lock();
+	let nic = guard.as_nic_mut().map_err(|_| Errno::Netdown)?;
+	let query = nic.start_query(name, query_type)?;
+	nic.poll_common(now());
+	Ok(query)
+}
+
 #[cfg(feature = "dns")]
 pub(crate) async fn get_query_result(query: QueryHandle) -> io::Result<Vec<IpAddress>> {
 	future::poll_fn(|cx| {
@@ -307,7 +322,7 @@ pub(crate) async fn get_query_result(query: QueryHandle) -> io::Result<Vec<IpAdd
 			return Poll::Pending;
 		};
 
-		let nic = guard.as_nic_mut().unwrap();
+		let nic = guard.as_nic_mut().map_err(|_| Errno::Netdown)?;
 		let socket = nic.get_mut_dns_socket()?;
 		match socket.get_query_result(query) {
 			Ok(addrs) => {
@@ -381,8 +396,20 @@ impl<'a> NetworkInterface<'a> {
 	}
 
 	pub(crate) fn poll_common(&mut self, timestamp: Instant) -> PollResult {
-		self.iface
-			.poll(timestamp, &mut self.device, &mut self.sockets)
+		let result = self
+			.iface
+			.poll(timestamp, &mut self.device, &mut self.sockets);
+
+		#[cfg(feature = "tcp")]
+		self.closing_tcp_handles.retain(|&handle| {
+			let is_active = self.sockets.get::<tcp::Socket<'_>>(handle).is_active();
+			if !is_active {
+				self.sockets.remove(handle);
+			}
+			is_active
+		});
+
+		result
 	}
 
 	pub(crate) fn poll_delay(&mut self, timestamp: Instant) -> Option<Duration> {
@@ -401,6 +428,23 @@ impl<'a> NetworkInterface<'a> {
 		(self.sockets.get_mut(handle), self.iface.context())
 	}
 
+	/// Closes a TCP socket that the application no longer uses.
+	///
+	/// The socket stays in the socket set until the connection is shut down, so
+	/// that the remaining data and the FIN are still sent. The caller does not
+	/// wait for this.
+	#[cfg(feature = "tcp")]
+	pub(crate) fn close_tcp_handle(&mut self, handle: Handle) {
+		let socket = self.sockets.get_mut::<tcp::Socket<'_>>(handle);
+		socket.close();
+		if socket.is_active() {
+			self.closing_tcp_handles.push(handle);
+		} else {
+			self.sockets.remove(handle);
+		}
+	}
+
+	#[cfg(feature = "udp")]
 	pub(crate) fn destroy_socket(&mut self, handle: Handle) {
 		// This deallocates the socket's buffers
 		self.sockets.remove(handle);

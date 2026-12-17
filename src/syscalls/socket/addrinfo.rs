@@ -434,10 +434,13 @@ fn getaddrinfo_node(
 		#[cfg(feature = "net")]
 		{
 			let mut guard = NIC.lock();
-			let nic = guard.as_nic_mut().unwrap();
-
-			want_ipv4 = want_ipv4 && nic.iface.ipv4_addr().is_some();
-			want_ipv6 = want_ipv6 && nic.iface.ipv6_addr().is_some();
+			if let Ok(nic) = guard.as_nic_mut() {
+				want_ipv4 = want_ipv4 && nic.iface.ipv4_addr().is_some();
+				want_ipv6 = want_ipv6 && nic.iface.ipv6_addr().is_some();
+			} else {
+				want_ipv4 = false;
+				want_ipv6 = false;
+			}
 		}
 
 		#[cfg(not(feature = "net"))]
@@ -501,7 +504,7 @@ fn resolve(
 
 	use crate::errno::ToErrno;
 	use crate::executor::block_on;
-	use crate::executor::network::{self, get_query_result};
+	use crate::executor::network::{get_query_result, start_dns_query};
 
 	macro_rules! try_io {
 		($expr:expr $(,)?) => {
@@ -515,15 +518,11 @@ fn resolve(
 		};
 	}
 
-	let query = |name: &str, query: DnsQueryType| {
-		let mut guard = NIC.lock();
-		let nic = guard.as_nic_mut().unwrap();
-		let query = nic.start_query(name, query).unwrap();
-		nic.poll_common(network::now());
-		query
+	let ipv6_query = if want_ipv6 {
+		Some(try_io!(start_dns_query(nodename, DnsQueryType::Aaaa)))
+	} else {
+		None
 	};
-
-	let ipv6_query = want_ipv6.then(|| query(nodename, DnsQueryType::Aaaa));
 	let ipv6_results = ipv6_query.map(|query| block_on(get_query_result(query), None));
 	let ipv6_results = try_io!(ipv6_results.transpose()).unwrap_or_default();
 	let mut ipv6_results = ipv6_results
@@ -535,7 +534,11 @@ fn resolve(
 		&& ai_family == Af::Inet6
 		&& (ipv6_results.is_empty() || ai_flags.contains(Ai::ALL));
 
-	let ipv4_query = (want_ipv4 || ipv6_mapped).then(|| query(nodename, DnsQueryType::A));
+	let ipv4_query = if want_ipv4 || ipv6_mapped {
+		Some(try_io!(start_dns_query(nodename, DnsQueryType::A)))
+	} else {
+		None
+	};
 	let ipv4_results = ipv4_query.map(|query| block_on(get_query_result(query), None));
 	let ipv4_results = try_io!(ipv4_results.transpose()).unwrap_or_default();
 	let mut ipv4_results = ipv4_results

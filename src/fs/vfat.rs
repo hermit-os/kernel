@@ -456,6 +456,8 @@ fn map_err(err: hadris_fat::error::Error) -> Errno {
 		Error::NotAFile => Errno::Isdir,
 		Error::NoFreeSpace => Errno::Nospc,
 		Error::InvalidPath | Error::InvalidShortFilename => Errno::Inval,
+		Error::AlreadyExists => Errno::Exist,
+		Error::DirectoryNotEmpty => Errno::Notempty,
 		_ => Errno::Io,
 	}
 }
@@ -587,14 +589,19 @@ fn file_attr(size: u64, kind: NodeKind) -> FileAttr {
 async fn readdir_at(
 	volume: &FatVolume<FatStream>,
 	path: String,
-) -> io::Result<Vec<DirectoryEntry>> {
+) -> io::Result<Vec<(DirectoryEntry, FileType)>> {
 	let dir = resolve_dir(volume, &path).await?;
 
 	let mut result = Vec::new();
 	let mut entries = dir.entries();
 	while let Some(entry) = entries.next_entry().await {
 		let entry = entry.map_err(map_err)?;
-		result.push(DirectoryEntry::new(entry.name().into_owned()));
+		let file_type = if entry.as_entry().is_some_and(FileEntry::is_directory) {
+			FileType::Directory
+		} else {
+			FileType::RegularFile
+		};
+		result.push((DirectoryEntry::new(entry.name().into_owned()), file_type));
 	}
 
 	Ok(result)
@@ -635,7 +642,8 @@ impl VfsNode for VfatDirectory {
 			async {
 				let volume = volume().await?;
 
-				readdir_at(&volume, path).await
+				let entries = readdir_at(&volume, path).await?;
+				Ok(entries.into_iter().map(|(entry, _)| entry).collect())
 			},
 			None,
 		)
@@ -955,9 +963,26 @@ impl ObjectInterface for VfatFileHandle {
 
 		let volume = volume().await?;
 		let entry = resolve_file(&volume, &self.path).await?;
-
+		self.state.lock().await.reader = None;
 		modified();
-		volume.truncate(&entry, size).await.map_err(map_err)
+
+		let old_len = usize::try_from(entry.len()).map_err(|_| Errno::Fbig)?;
+		if size <= old_len {
+			return volume.truncate(&entry, size).await.map_err(map_err);
+		}
+
+		// `hadris-fat` only shrinks files, so a larger size is filled with zeros.
+		let zeros = vec![0; usize::min(size - old_len, 0x10000)];
+		let mut remaining = size - old_len;
+		let mut writer = FileWriter::new_append(&volume, &entry)
+			.await
+			.map_err(map_err)?;
+		while remaining > 0 {
+			let n = usize::min(remaining, zeros.len());
+			writer.write(&zeros[..n]).await.map_err(map_err)?;
+			remaining -= n;
+		}
+		writer.finish().await.map_err(map_err)
 	}
 
 	async fn isatty(&self) -> io::Result<bool> {
@@ -1000,9 +1025,9 @@ impl ObjectInterface for VfatDirectoryHandle {
 		let mut next = self.next.lock().await;
 		let mut offset = 0;
 
-		while let Some(entry) = entries.get(*next) {
+		while let Some((entry, file_type)) = entries.get(*next) {
 			let Some(next_offset) =
-				format.write_entry(buf, offset, 0, FileType::Unknown, entry.name.as_bytes())
+				format.write_entry(buf, offset, 0, *file_type, entry.name.as_bytes())
 			else {
 				if offset == 0 {
 					return Err(Errno::Inval);
