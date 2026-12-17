@@ -134,7 +134,12 @@ pub fn clear_active_and_set_next() {
 	let timers = &mut core_scheduler().timers;
 
 	let lowest_timer = timers.next_timer_mut();
-	assert!(lowest_timer.wakeup_time != u64::MAX);
+
+	// Arming the one-shot timer does not withdraw an interrupt that an earlier
+	// arming has already raised, so a timer interrupt may find no timer set.
+	if lowest_timer.wakeup_time == u64::MAX {
+		return;
+	}
 
 	// Handle the timer interrupt
 	match lowest_timer.source {
