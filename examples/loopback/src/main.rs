@@ -2,6 +2,8 @@
 
 use std::io::{self, IoSliceMut, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+#[cfg(target_os = "hermit")]
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -138,6 +140,81 @@ fn bound_connect(addr: SocketAddr, local: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+#[cfg(target_os = "hermit")]
+fn getsockopt(socket: &impl AsRawFd, level: i32, name: i32) -> io::Result<i32> {
+	let mut value = 0i32;
+	let mut len = size_of::<i32>() as hermit_abi::socklen_t;
+	let ret = unsafe {
+		hermit_abi::getsockopt(
+			socket.as_raw_fd(),
+			level,
+			name,
+			(&raw mut value).cast(),
+			&raw mut len,
+		)
+	};
+	if ret < 0 {
+		return Err(io::Error::from_raw_os_error(-ret));
+	}
+	Ok(value)
+}
+
+#[cfg(target_os = "hermit")]
+fn setsockopt(socket: &impl AsRawFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+	let ret = unsafe {
+		hermit_abi::setsockopt(
+			socket.as_raw_fd(),
+			level,
+			name,
+			(&raw const value).cast(),
+			size_of::<i32>() as hermit_abi::socklen_t,
+		)
+	};
+	if ret < 0 {
+		return Err(io::Error::from_raw_os_error(-ret));
+	}
+	Ok(())
+}
+
+/// `TCP_KEEPIDLE` can be set independently of `SO_KEEPALIVE` and is inherited by accepted sockets.
+/// Unsupported keep-alive options must report an error.
+#[cfg(target_os = "hermit")]
+fn keepalive_options(addr: SocketAddr) -> io::Result<()> {
+	use hermit_abi::{
+		EINVAL, ENOPROTOOPT, IPPROTO_TCP, SOL_SOCKET, SO_KEEPALIVE, TCP_KEEPCNT, TCP_KEEPIDLE,
+		TCP_KEEPINTVL,
+	};
+
+	let listener = TcpListener::bind(addr)?;
+	setsockopt(&listener, IPPROTO_TCP, TCP_KEEPIDLE, 42)?;
+
+	let t = thread::spawn(move || TcpStream::connect(addr));
+	let (socket, _) = listener.accept()?;
+	let client = t.join().unwrap()?;
+	assert_eq!(getsockopt(&socket, IPPROTO_TCP, TCP_KEEPIDLE)?, 42);
+
+	setsockopt(&client, SOL_SOCKET, SO_KEEPALIVE, 0)?;
+	setsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE, 60)?;
+	assert_eq!(getsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE)?, 60);
+	assert_eq!(getsockopt(&client, SOL_SOCKET, SO_KEEPALIVE)?, 0);
+
+	for invalid in [-1, 0, 32768] {
+		let err = setsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE, invalid).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(EINVAL));
+	}
+	assert_eq!(getsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE)?, 60);
+
+	for unsupported in [TCP_KEEPINTVL, TCP_KEEPCNT] {
+		let err = setsockopt(&client, IPPROTO_TCP, unsupported, 1).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(ENOPROTOOPT));
+		let err = getsockopt(&client, IPPROTO_TCP, unsupported).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(ENOPROTOOPT));
+	}
+
+	eprintln!("keepalive_options on {addr}: ok");
+	Ok(())
+}
+
 /// Dropping a stream must not wait until the peer closes its side, too.
 fn close_while_peer_open(addr: SocketAddr) -> io::Result<()> {
 	let done = Arc::new(AtomicBool::new(false));
@@ -255,6 +332,14 @@ fn main() -> io::Result<()> {
 		),
 	] {
 		bound_connect(addr, local)?;
+	}
+
+	#[cfg(target_os = "hermit")]
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9980)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9980)),
+	] {
+		keepalive_options(addr)?;
 	}
 
 	for addr in [
