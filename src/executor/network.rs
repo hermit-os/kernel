@@ -103,6 +103,8 @@ pub(crate) struct NetworkInterface<'a> {
 	pub(super) dhcp_handle: Option<SocketHandle>,
 	#[cfg(feature = "dns")]
 	pub(super) dns_handle: Option<SocketHandle>,
+	#[cfg(all(feature = "dhcpv4", feature = "dns"))]
+	pub(super) configured_dns_servers: Vec<IpAddress>,
 	/// TCP sockets that the application has closed, but whose connection is
 	/// still shutting down. They are removed once they are no longer active,
 	/// i.e., in CLOSED or TIME-WAIT.
@@ -146,8 +148,69 @@ pub(crate) fn now() -> Instant {
 }
 
 #[cfg(feature = "dhcpv4")]
+#[derive(Default)]
+struct DhcpLease {
+	address: Option<Ipv4Cidr>,
+	previous_route: Option<smoltcp::iface::Route>,
+}
+
+#[cfg(feature = "dhcpv4")]
+impl DhcpLease {
+	fn clear(self, iface: &mut smoltcp::iface::Interface) {
+		if let Some(address) = self.address {
+			iface.update_ip_addrs(|addrs| addrs.retain(|addr| *addr != IpCidr::Ipv4(address)));
+		}
+		iface.routes_mut().remove_default_ipv4_route();
+		if let Some(route) = self.previous_route {
+			iface.routes_mut().update(|routes| {
+				if routes.push(route).is_err() {
+					warn!("Unable to restore the default IPv4 route");
+				}
+			});
+		}
+	}
+
+	fn install(
+		iface: &mut smoltcp::iface::Interface,
+		address: Ipv4Cidr,
+		router: Option<Ipv4Address>,
+	) -> Option<Self> {
+		let mut lease = Self::default();
+		// A matching static address must outlive this lease.
+		if !iface
+			.ip_addrs()
+			.iter()
+			.any(|cidr| cidr.address() == address.address().into())
+		{
+			iface.update_ip_addrs(|addrs| {
+				if addrs.push(IpCidr::Ipv4(address)).is_ok() {
+					lease.address = Some(address);
+				}
+			});
+			lease.address?;
+		}
+		lease.previous_route = iface.routes().get_default_ipv4_route();
+		if let Some(router) = router
+			&& iface.routes_mut().add_default_ipv4_route(router).is_err()
+		{
+			warn!("Unable to add the DHCP gateway");
+		}
+		Some(lease)
+	}
+}
+
+#[cfg(all(feature = "dhcpv4", feature = "dns"))]
+fn append_lease_dns(servers: &mut Vec<IpAddress>, leased: &[Ipv4Address]) {
+	for address in leased.iter().copied().map(IpAddress::Ipv4) {
+		if !servers.contains(&address) {
+			servers.push(address);
+		}
+	}
+}
+
+#[cfg(feature = "dhcpv4")]
 async fn dhcpv4_run() {
-	let mut was_ever_configured = false;
+	let mut current: Option<DhcpLease> = None;
 	future::poll_fn(|cx| {
 		let Some(mut guard) = NIC.try_lock() else {
 			// FIXME: only wake when progress can be made
@@ -157,80 +220,48 @@ async fn dhcpv4_run() {
 
 		let nic = guard.as_nic_mut().unwrap();
 		let Some(dhcp_handle) = nic.dhcp_handle else {
-			// DHCP enabled at compile time but not configure at runtime
+			// DHCP enabled at compile time but not configured at runtime
 			return Poll::Ready(());
 		};
 
 		let socket = nic.sockets.get_mut::<dhcpv4::Socket<'_>>(dhcp_handle);
-
 		socket.register_waker(cx.waker());
-
-		match socket.poll() {
-			None => {}
-			Some(dhcpv4::Event::Configured(config)) => {
-				info!("DHCP config acquired!");
-				nic.iface.update_ip_addrs(|addrs| {
-					if let Some(dest) = addrs.iter_mut().next() {
-						warn!("Overwriting the default network interface configuration.");
-						*dest = IpCidr::Ipv4(config.address);
-					} else if addrs.push(IpCidr::Ipv4(config.address)).is_err() {
-						info!("Unable to update IP address");
-					}
-					info!("IP address:   {}", config.address);
-				});
-				if let Some(router) = config.router {
-					info!("Gateway:      {router}");
-					nic.iface
-						.routes_mut()
-						.add_default_ipv4_route(router)
-						.unwrap();
-				} else {
-					info!("Gateway:      None");
-					nic.iface.routes_mut().remove_default_ipv4_route();
-				}
-
-				#[cfg(feature = "dns")]
-				let mut dns_servers: Vec<IpAddress> = Vec::new();
-				for (i, s) in config.dns_servers.iter().enumerate() {
-					info!("DNS server {i}: {s}");
-					#[cfg(feature = "dns")]
-					dns_servers.push(IpAddress::Ipv4(*s));
-				}
-
-				#[cfg(feature = "dns")]
-				if !dns_servers.is_empty() {
-					let dns_socket = dns::Socket::new(dns_servers.as_slice(), vec![]);
-					nic.dns_handle = Some(nic.sockets.add(dns_socket));
-				}
-
-				was_ever_configured = true;
-			}
-			Some(dhcpv4::Event::Deconfigured) => {
-				if !was_ever_configured {
-					// If there is a default configuration, we do not want to reset it. If there is not, there is not a need to reset it.
-					return Poll::Pending;
-				}
-
-				info!("DHCP lost config!");
-				let cidr = Ipv4Cidr::new(Ipv4Address::UNSPECIFIED, 0);
-				nic.iface.update_ip_addrs(|addrs| {
-					if let Some(dest) = addrs.iter_mut().next() {
-						*dest = IpCidr::Ipv4(cidr);
-					}
-				});
-				nic.iface.routes_mut().remove_default_ipv4_route();
-
-				#[cfg(feature = "dns")]
-				{
-					if let Some(dns_handle) = nic.dns_handle {
-						nic.sockets.remove(dns_handle);
-					}
-
-					nic.dns_handle = None;
-				}
-			}
+		let Some(event) = socket.poll() else {
+			return Poll::Pending;
 		};
 
+		if let Some(lease) = current.take() {
+			lease.clear(&mut nic.iface);
+		} else if matches!(event, dhcpv4::Event::Deconfigured) {
+			return Poll::Pending;
+		}
+
+		#[cfg(feature = "dns")]
+		let mut servers = nic.configured_dns_servers.clone();
+		match event {
+			dhcpv4::Event::Configured(config) => {
+				current = DhcpLease::install(&mut nic.iface, config.address, config.router);
+				if current.is_some() {
+					info!(
+						"DHCP address: {}, gateway: {:?}",
+						config.address, config.router
+					);
+					#[cfg(feature = "dns")]
+					{
+						append_lease_dns(&mut servers, &config.dns_servers);
+					}
+				} else {
+					warn!("No room for the DHCP address");
+				}
+			}
+			dhcpv4::Event::Deconfigured => info!("DHCP lost config!"),
+		}
+		#[cfg(feature = "dns")]
+		if let Some(handle) = nic.dns_handle {
+			nic.sockets
+				.get_mut::<dns::Socket<'_>>(handle)
+				.update_servers(&servers);
+		}
 		Poll::<()>::Pending
 	})
 	.await;
@@ -502,5 +533,86 @@ impl<'a> NetworkInterface<'a> {
 		let device = device.get_mut();
 
 		device
+	}
+}
+
+#[cfg(all(test, not(target_os = "none"), feature = "dhcpv4"))]
+mod dhcp_tests {
+	use smoltcp::iface::{Config, Interface};
+	use smoltcp::phy::{Loopback, Medium};
+	use smoltcp::wire::EthernetAddress;
+
+	use super::*;
+
+	fn interface() -> Interface {
+		let mut device = Loopback::new(Medium::Ethernet);
+		let config = Config::new(EthernetAddress([2, 0, 0, 0, 0, 1]).into());
+		Interface::new(config, &mut device, Instant::ZERO)
+	}
+
+	#[test]
+	fn lease_changes_preserve_static_configuration() {
+		let mut iface = interface();
+		let v6: IpCidr = "2001:db8::2/64".parse().unwrap();
+		let v4: IpCidr = "192.0.2.2/24".parse().unwrap();
+		iface.update_ip_addrs(|addrs| {
+			addrs.push(v6).unwrap();
+			addrs.push(v4).unwrap();
+		});
+		iface
+			.routes_mut()
+			.add_default_ipv4_route(Ipv4Address::new(192, 0, 2, 1))
+			.unwrap();
+		let old = iface.routes().get_default_ipv4_route().unwrap().via_router;
+
+		for octet in [10, 11] {
+			let ip = Ipv4Cidr::new(Ipv4Address::new(198, 51, 100, octet), 24);
+			let router = Ipv4Address::new(198, 51, 100, 1);
+			let lease = DhcpLease::install(&mut iface, ip, Some(router)).unwrap();
+			assert_eq!(iface.ip_addrs(), &[v6, v4, IpCidr::Ipv4(ip)]);
+			assert_eq!(
+				iface.routes().get_default_ipv4_route().unwrap().via_router,
+				router.into()
+			);
+			lease.clear(&mut iface);
+			assert_eq!(iface.ip_addrs(), &[v6, v4]);
+			assert_eq!(
+				iface.routes().get_default_ipv4_route().unwrap().via_router,
+				old
+			);
+		}
+
+		let duplicate = Ipv4Cidr::new(Ipv4Address::new(192, 0, 2, 2), 24);
+		let lease = DhcpLease::install(&mut iface, duplicate, None).unwrap();
+		assert_eq!(iface.ip_addrs(), &[v6, v4]);
+		lease.clear(&mut iface);
+		assert_eq!(iface.ip_addrs(), &[v6, v4]);
+	}
+
+	#[test]
+	fn full_address_list_does_not_install_a_dhcp_route() {
+		let mut iface = interface();
+		iface.update_ip_addrs(|addrs| {
+			for last in 1..=addrs.capacity() {
+				let ip = Ipv4Address::new(192, 0, 2, u8::try_from(last).unwrap());
+				addrs.push(IpCidr::Ipv4(Ipv4Cidr::new(ip, 24))).unwrap();
+			}
+		});
+		let before = iface.ip_addrs().to_vec();
+		let lease = Ipv4Cidr::new(Ipv4Address::new(198, 51, 100, 2), 24);
+		let router = Ipv4Address::new(198, 51, 100, 1);
+		assert!(DhcpLease::install(&mut iface, lease, Some(router)).is_none());
+		assert_eq!(iface.ip_addrs(), before);
+		assert!(iface.routes().get_default_ipv4_route().is_none());
+	}
+
+	#[cfg(feature = "dns")]
+	#[test]
+	fn lease_dns_preserves_configured_servers_and_skips_duplicates() {
+		let first = Ipv4Address::new(192, 0, 2, 1);
+		let second = Ipv4Address::new(192, 0, 2, 2);
+		let mut servers = vec![IpAddress::Ipv4(first)];
+		append_lease_dns(&mut servers, &[first, second, second]);
+		assert_eq!(servers, [IpAddress::Ipv4(first), IpAddress::Ipv4(second)]);
 	}
 }

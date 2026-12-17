@@ -233,6 +233,8 @@ impl<'a> NetworkInterface<'a> {
 			dhcp_handle,
 			#[cfg(feature = "dns")]
 			dns_handle,
+			#[cfg(all(feature = "dhcpv4", feature = "dns"))]
+			configured_dns_servers: dns_servers,
 			#[cfg(feature = "tcp")]
 			closing_tcp_handles: Vec::new(),
 		}))
