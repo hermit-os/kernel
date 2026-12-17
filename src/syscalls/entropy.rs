@@ -6,7 +6,7 @@ use hermit_sync::TicketMutex;
 use crate::arch::kernel::processor;
 use crate::entropy::{self, Flags};
 use crate::errno::Errno;
-use crate::init_buf;
+use crate::{init_buf, io};
 
 static PARK_MILLER_LEHMER_SEED: TicketMutex<u32> = TicketMutex::new(0);
 const RAND_MAX: u64 = 0x7fff_ffff;
@@ -31,18 +31,18 @@ unsafe fn read_entropy(buf: *mut u8, len: usize, flags: u32) -> isize {
 	};
 	let buf = init_buf::init_buf(buf);
 
-	entropy::read(buf, flags)
-		.unwrap_or_else(|_| {
-			warn!("Unable to read entropy! Fallback to a naive implementation!");
-			for byte in &mut *buf {
-				*byte = (generate_park_miller_lehmer_random_number() & 0xff)
-					.try_into()
-					.unwrap();
-			}
-			buf.len()
-		})
-		.try_into()
-		.unwrap()
+	let result = entropy::read(buf, flags);
+	if let Err(err) = result {
+		error!("Cannot supply secure entropy: {err:?}. Configure a hardware RNG or virtio-rng.");
+	}
+	entropy_result(result)
+}
+
+fn entropy_result(result: io::Result<usize>) -> isize {
+	result.map_or_else(
+		|e| isize::try_from(-i32::from(e)).unwrap(),
+		|v| v.try_into().unwrap(),
+	)
 }
 
 /// Fill `len` bytes in `buf` with cryptographically secure random data.
@@ -120,4 +120,22 @@ pub(crate) fn init_entropy() {
 	let seed: u32 = processor::get_timestamp() as u32;
 
 	*PARK_MILLER_LEHMER_SEED.lock() = seed;
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn entropy_read_preserves_provider_errors() {
+		for error in [Errno::Nosys, Errno::Io] {
+			assert_eq!(entropy_result(Err(error)), -i32::from(error) as isize);
+		}
+	}
+
+	#[test]
+	fn entropy_read_returns_bytes_written() {
+		assert_eq!(entropy_result(Ok(0)), 0);
+		assert_eq!(entropy_result(Ok(32)), 32);
+	}
 }
