@@ -148,6 +148,36 @@ fn close_while_peer_open(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+/// Connecting to a port without a listener must fail with `ConnectionRefused`.
+fn connect_refused(addr: SocketAddr) -> io::Result<()> {
+	let done = Arc::new(AtomicBool::new(false));
+	let watchdog = {
+		let done = done.clone();
+		thread::spawn(move || {
+			for _ in 0..100 {
+				if done.load(Ordering::Relaxed) {
+					return;
+				}
+				thread::sleep(Duration::from_millis(100));
+			}
+			eprintln!("connect_refused on {addr}: connect did not return");
+			std::process::exit(1);
+		})
+	};
+
+	let err = TcpStream::connect(addr).expect_err("connected without a listener");
+	assert_eq!(
+		err.kind(),
+		io::ErrorKind::ConnectionRefused,
+		"connect_refused on {addr}: {err}"
+	);
+	eprintln!("connect_refused on {addr}: ok");
+
+	done.store(true, Ordering::Relaxed);
+	watchdog.join().unwrap();
+	Ok(())
+}
+
 fn main() -> io::Result<()> {
 	for addr in [
 		SocketAddr::from((Ipv4Addr::LOCALHOST, 9975)),
@@ -193,6 +223,13 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9979)),
 	] {
 		close_while_peer_open(addr)?;
+	}
+
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9978)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
+	] {
+		connect_refused(addr)?;
 	}
 
 	Ok(())
