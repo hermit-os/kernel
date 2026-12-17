@@ -1,5 +1,3 @@
-use core::mem;
-
 use crate::arch::kernel::core_local::core_scheduler;
 use crate::arch::kernel::set_oneshot_timer;
 #[cfg(feature = "net")]
@@ -85,15 +83,6 @@ impl TimerList {
 			.min_by(|a, b| a.wakeup_time.cmp(&b.wakeup_time))
 			.unwrap()
 	}
-
-	/// Adjust all wakeup times by a specific offset.
-	pub fn adjust_by(&mut self, offset: u64) {
-		for timer in self.0.iter_mut() {
-			if timer.wakeup_time != u64::MAX {
-				timer.wakeup_time -= offset;
-			}
-		}
-	}
 }
 
 impl Default for TimerList {
@@ -129,34 +118,31 @@ pub fn create_timer_abs(source: Source, wakeup_time: u64) {
 	}
 }
 
-/// Clears the timer slot for the currently active timer and sets the next timer or disables it if no timer is pending.
+/// Clears all timers that are due and sets the next timer or disables it if no timer is pending.
 pub fn clear_active_and_set_next() {
 	let timers = &mut core_scheduler().timers;
+	let now = crate::arch::kernel::processor::get_timer_ticks();
 
-	let lowest_timer = timers.next_timer_mut();
-	assert!(lowest_timer.wakeup_time != u64::MAX);
+	// A timer interrupt may arrive although no timer is due: arming the one-shot
+	// timer does not withdraw an interrupt that an earlier arming has already
+	// raised, and the countdown may end early, e.g. if the timeout is too long for
+	// the hardware counter.
+	loop {
+		let lowest_timer = timers.next_timer_mut();
+		if lowest_timer.wakeup_time > now {
+			break;
+		}
 
-	// Handle the timer interrupt
-	match lowest_timer.source {
-		#[cfg(feature = "net")]
-		Source::Network => wake_network_waker(),
-		_ => {} // no-op, we always poll after a timer interrupt
-	}
+		// Handle the timer interrupt
+		match lowest_timer.source {
+			#[cfg(feature = "net")]
+			Source::Network => wake_network_waker(),
+			_ => {} // no-op, we always poll after a timer interrupt
+		}
 
-	trace!("Cleared active timer {lowest_timer:?}");
+		trace!("Cleared active timer {lowest_timer:?}");
 
-	let prev_wakeup_time = mem::replace(&mut lowest_timer.wakeup_time, u64::MAX);
-
-	// We may receive a timer interrupt earlier than expected
-	// This appears to only be the case in QEMU, it seems like timer ticks
-	// do not advance linearly there?
-	// Either way, this means that QEMU *thinks* the time has passed, so it
-	// probably has and knows better than we do.
-	// We can cheat a bit and adjust all timers slightly based on this
-	let timer_ticks = crate::arch::kernel::processor::get_timer_ticks();
-	if prev_wakeup_time > timer_ticks {
-		let offset = prev_wakeup_time - timer_ticks;
-		timers.adjust_by(offset);
+		lowest_timer.wakeup_time = u64::MAX;
 	}
 
 	let new_lowest_timer = timers.next_timer().wakeup_time;
