@@ -323,8 +323,8 @@ pub(crate) mod ops {
 					size: attr.st_size as u64,
 					atime: attr.st_atim.tv_sec as u64,
 					atimensec: attr.st_atim.tv_nsec as u32,
-					mtime: attr.st_ctim.tv_sec as u64,
-					mtimensec: attr.st_ctim.tv_nsec as u32,
+					mtime: attr.st_mtim.tv_sec as u64,
+					mtimensec: attr.st_mtim.tv_nsec as u32,
 					ctime: attr.st_ctim.tv_sec as u64,
 					ctimensec: attr.st_ctim.tv_nsec as u32,
 					mode: attr.st_mode.bits(),
@@ -492,6 +492,35 @@ pub(crate) mod ops {
 	impl Rmdir {
 		pub(crate) fn create(parent: u64, name: CString) -> (Cmd<Self>, u32) {
 			let cmd = Cmd::with_cstring(parent, (), name);
+			(cmd, 0)
+		}
+	}
+
+	#[derive(Debug)]
+	pub(crate) struct Rename;
+
+	impl Op for Rename {
+		const OP_CODE: fuse_opcode = fuse_opcode::FUSE_RENAME;
+		type InStruct = fuse_rename_in;
+		type InPayload = [u8];
+		type OutStruct = ();
+		type OutPayload = ();
+	}
+
+	impl Rename {
+		pub(crate) fn create(
+			parent: u64,
+			name: CString,
+			new_parent: u64,
+			new_name: CString,
+		) -> (Cmd<Self>, u32) {
+			let mut names = name.into_bytes_with_nul();
+			names.extend_from_slice(new_name.as_bytes_with_nul());
+			let cmd = Cmd::with_boxed_slice(
+				parent,
+				fuse_rename_in { newdir: new_parent },
+				names.into_boxed_slice(),
+			);
 			(cmd, 0)
 		}
 	}
@@ -1021,6 +1050,15 @@ impl ObjectInterface for VirtioFsFileHandle {
 			.map(|_| ())
 	}
 
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let (attr, valid) = times_attr(atime, mtime);
+		if valid.is_empty() {
+			return Ok(());
+		}
+
+		self.0.lock().await.set_attr(attr, valid).map(|_| ())
+	}
+
 	async fn fsync(&self) -> io::Result<()> {
 		self.0.lock().await.fsync()
 	}
@@ -1045,6 +1083,29 @@ impl VirtioFsDirectoryHandle {
 			read_position: Mutex::new(0),
 		}
 	}
+
+	fn path(&self) -> CString {
+		if self.name.is_empty() {
+			CString::new("/").unwrap()
+		} else {
+			CString::new(["/", &self.name].join("")).unwrap()
+		}
+	}
+}
+
+/// Builds the attributes and valid fields of `FUSE_SETATTR` for setting times.
+fn times_attr(atime: Option<timespec>, mtime: Option<timespec>) -> (FileAttr, SetAttrValidFields) {
+	let mut attr = FileAttr::default();
+	let mut valid = SetAttrValidFields::empty();
+	if let Some(atime) = atime {
+		attr.st_atim = atime;
+		valid |= SetAttrValidFields::FATTR_ATIME;
+	}
+	if let Some(mtime) = mtime {
+		attr.st_mtim = mtime;
+		valid |= SetAttrValidFields::FATTR_MTIME;
+	}
+	(attr, valid)
 }
 
 impl ObjectInterface for VirtioFsDirectoryHandle {
@@ -1053,12 +1114,7 @@ impl ObjectInterface for VirtioFsDirectoryHandle {
 		buf: &mut [MaybeUninit<u8>],
 		format: DirentFormat,
 	) -> io::Result<usize> {
-		let path = if self.name.is_empty() {
-			CString::new("/").unwrap()
-		} else {
-			let path = ["/", &self.name].join("");
-			CString::new(path).unwrap()
-		};
+		let path = self.path();
 
 		debug!("virtio-fs opendir: {path:#?}");
 
@@ -1175,6 +1231,18 @@ impl ObjectInterface for VirtioFsDirectoryHandle {
 		}
 		*self.read_position.lock().await = offset as usize;
 		Ok(offset)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let (attr, valid) = times_attr(atime, mtime);
+		if valid.is_empty() {
+			return Ok(());
+		}
+
+		let nid = lookup(&self.path())?;
+		let (cmd, rsp_payload_len) = ops::Setattr::create(nid, 0, attr, valid);
+		VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
+		Ok(())
 	}
 }
 
@@ -1392,6 +1460,26 @@ impl VfsNode for VirtioFsDirectory {
 		let (cmd, rsp_payload_len) = ops::Unlink::create(parent, name);
 		let rsp = VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
 		trace!("unlink answer {rsp:?}");
+
+		Ok(())
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		// The host only sees the last components, which lose a trailing slash.
+		if (old.ends_with('/') || new.ends_with('/'))
+			&& !self
+				.traverse_lstat(old)?
+				.st_mode
+				.contains(AccessPermission::S_IFDIR)
+		{
+			return Err(Errno::Notdir);
+		}
+
+		let (parent, name) = resolve_parent(&self.traversal_path(old))?;
+		let (new_parent, new_name) = resolve_parent(&self.traversal_path(new))?;
+		let (cmd, rsp_payload_len) = ops::Rename::create(parent, name, new_parent, new_name);
+		let rsp = VirtioFsDriver::send_command(cmd, rsp_payload_len)?;
+		trace!("rename answer {rsp:?}");
 
 		Ok(())
 	}

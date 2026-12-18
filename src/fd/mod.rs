@@ -23,6 +23,7 @@ use crate::io;
 use crate::syscalls::DirentFormat;
 #[cfg(any(feature = "net", feature = "virtio-vsock"))]
 use crate::syscalls::socket::{Ipproto, SOL_SOCKET, socklen_t};
+use crate::time::timespec;
 
 mod delegate;
 mod eventfd;
@@ -510,6 +511,15 @@ pub(crate) trait ObjectInterface: Sync + Send {
 		Err(Errno::Nosys)
 	}
 
+	/// Sets the access and modification time; `None` keeps the current time
+	async fn set_times(
+		&self,
+		_atime: Option<timespec>,
+		_mtime: Option<timespec>,
+	) -> io::Result<()> {
+		Err(Errno::Nosys)
+	}
+
 	/// `isatty` returns `true` for a terminal device
 	async fn isatty(&self) -> io::Result<bool> {
 		Ok(false)
@@ -582,6 +592,18 @@ pub(crate) fn write(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
 pub(crate) fn truncate(fd: RawFd, length: usize) -> io::Result<()> {
 	let obj = get_object(fd)?;
 	block_on(async { obj.read().await.truncate(length).await }, None)
+}
+
+pub(crate) fn set_times(
+	fd: RawFd,
+	atime: Option<timespec>,
+	mtime: Option<timespec>,
+) -> io::Result<()> {
+	let obj = get_object(fd)?;
+	block_on(
+		async { obj.read().await.set_times(atime, mtime).await },
+		None,
+	)
 }
 
 async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {

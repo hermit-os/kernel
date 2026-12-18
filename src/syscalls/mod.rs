@@ -27,6 +27,7 @@ use crate::fd::{
 	PollFd, RawFd, dup_object, dup_object2, get_object, isatty, remove_object,
 };
 use crate::fs::{self, FileAttr, SeekWhence};
+use crate::time::timespec;
 use crate::{env, init_buf};
 
 #[cfg(all(target_os = "none", not(feature = "common-os")))]
@@ -119,6 +120,15 @@ pub(crate) fn shutdown(arg: i32) -> ! {
 	panic_println!("exit status {arg}");
 
 	crate::arch::kernel::processor::shutdown(arg)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_rename(old: *const c_char, new: *const c_char) -> i32 {
+	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
+	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+
+	fs::rename(old, new).map_or_else(|e| -i32::from(e), |()| 0)
 }
 
 #[hermit_macro::system(errno)]
@@ -443,6 +453,82 @@ pub unsafe extern "C" fn sys_write(fd: RawFd, buf: *const u8, len: usize) -> isi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_ftruncate(fd: RawFd, size: usize) -> i32 {
 	fd::truncate(fd, size).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+/// Special value of `tv_nsec` in `sys_futimens` to use the current time
+const UTIME_NOW: i32 = (1 << 30) - 1;
+/// Special value of `tv_nsec` in `sys_futimens` to keep the time unchanged
+const UTIME_OMIT: i32 = (1 << 30) - 2;
+
+/// Converts the `times` argument of `futimens` and `utimensat` into the
+/// access and modification time; `None` keeps a time unchanged.
+unsafe fn utime_times(
+	times: *const timespec,
+) -> crate::io::Result<(Option<timespec>, Option<timespec>)> {
+	let now = timespec::from_usec(crate::arch::kernel::systemtime::now_micros() as i64);
+	let times = if times.is_null() {
+		[timespec {
+			tv_sec: 0,
+			tv_nsec: UTIME_NOW,
+		}; 2]
+	} else {
+		unsafe { times.cast::<[timespec; 2]>().read() }
+	};
+	let convert = |time: timespec| match time.tv_nsec {
+		UTIME_OMIT => Ok(None),
+		UTIME_NOW => Ok(Some(now)),
+		0..1_000_000_000 => Ok(Some(time)),
+		_ => Err(Errno::Inval),
+	};
+
+	Ok((convert(times[0])?, convert(times[1])?))
+}
+
+/// Sets the access (`times[0]`) and modification time (`times[1]`) of `fd`.
+/// If `times` is null, both are set to the current time.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_futimens(fd: RawFd, times: *const timespec) -> i32 {
+	unsafe { utime_times(times) }
+		.and_then(|(atime, mtime)| fd::set_times(fd, atime, mtime))
+		.map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+/// Like `sys_futimens`, but for `path`. Only `AT_FDCWD` is supported as
+/// `dirfd` for relative paths. Symbolic links are not followed yet, so
+/// `AT_SYMLINK_NOFOLLOW` is required for them.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_utimensat(
+	dirfd: RawFd,
+	path: *const c_char,
+	times: *const timespec,
+	flags: i32,
+) -> i32 {
+	const AT_FDCWD: i32 = -100;
+	const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+
+	let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str() else {
+		return -i32::from(Errno::Inval);
+	};
+	if dirfd != AT_FDCWD && !path.starts_with('/') {
+		return -i32::from(Errno::Nosys);
+	}
+	if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+		return -i32::from(Errno::Inval);
+	}
+
+	let result = unsafe { utime_times(times) }.and_then(|(atime, mtime)| {
+		if flags & AT_SYMLINK_NOFOLLOW == 0
+			&& fs::read_lstat(path)?
+				.st_mode
+				.contains(AccessPermission::S_IFLNK)
+		{
+			return Err(Errno::Loop);
+		}
+		fs::set_times(path, atime, mtime)
+	});
+	result.map_or_else(|e| -i32::from(e), |()| 0)
 }
 
 #[hermit_macro::system(errno)]

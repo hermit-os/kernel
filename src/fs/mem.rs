@@ -18,6 +18,18 @@ use crate::syscalls::DirentFormat;
 use crate::time::timespec;
 use crate::{arch, io};
 
+/// Sets the given times and updates the status change time.
+fn set_times(attr: &mut FileAttr, atime: Option<timespec>, mtime: Option<timespec>) {
+	if let Some(atime) = atime {
+		attr.st_atim = atime;
+	}
+	if let Some(mtime) = mtime {
+		attr.st_mtim = mtime;
+	}
+	let microseconds = arch::kernel::systemtime::now_micros();
+	attr.st_ctim = timespec::from_usec(microseconds as i64);
+}
+
 #[derive(Debug)]
 pub(crate) struct RomFileInner {
 	pub data: &'static [u8],
@@ -102,6 +114,12 @@ impl ObjectInterface for RomFileInterface {
 
 	async fn fstat(&self) -> io::Result<FileAttr> {
 		Ok(*self.inner.attr.read().await)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		let mut attr = self.inner.attr.write().await;
+		set_times(&mut attr, atime, mtime);
+		Ok(())
 	}
 }
 
@@ -245,6 +263,11 @@ impl ObjectInterface for RamFileInterface {
 		Ok(guard.attr)
 	}
 
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		set_times(&mut self.inner.write().await.attr, atime, mtime);
+		Ok(())
+	}
+
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		if !self.opt.is_writable() {
 			return Err(Errno::Inval);
@@ -279,6 +302,25 @@ pub(crate) struct RomFile {
 }
 
 impl VfsNode for RomFile {
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		if !path.is_empty() {
+			return Err(Errno::Notdir);
+		}
+
+		block_on(
+			async {
+				set_times(&mut *self.data.attr.write().await, atime, mtime);
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn get_kind(&self) -> NodeKind {
 		NodeKind::File
 	}
@@ -335,6 +377,25 @@ pub(crate) struct RamFile {
 }
 
 impl VfsNode for RamFile {
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		if !path.is_empty() {
+			return Err(Errno::Notdir);
+		}
+
+		block_on(
+			async {
+				set_times(&mut self.data.write().await.attr, atime, mtime);
+				Ok(())
+			},
+			None,
+		)
+	}
+
 	fn get_kind(&self) -> NodeKind {
 		NodeKind::File
 	}
@@ -403,13 +464,18 @@ impl RamFile {
 pub struct MemDirectoryInterface {
 	/// Directory entries
 	inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
+	attr: Arc<RwLock<FileAttr>>,
 	read_idx: Mutex<usize>,
 }
 
 impl MemDirectoryInterface {
-	pub fn new(inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>) -> Self {
+	pub fn new(
+		inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
+		attr: Arc<RwLock<FileAttr>>,
+	) -> Self {
 		Self {
 			inner,
+			attr,
 			read_idx: Mutex::new(0),
 		}
 	}
@@ -461,12 +527,21 @@ impl ObjectInterface for MemDirectoryInterface {
 		*self.read_idx.lock().await = offset as usize;
 		Ok(offset)
 	}
+
+	async fn fstat(&self) -> io::Result<FileAttr> {
+		Ok(*self.attr.read().await)
+	}
+
+	async fn set_times(&self, atime: Option<timespec>, mtime: Option<timespec>) -> io::Result<()> {
+		set_times(&mut *self.attr.write().await, atime, mtime);
+		Ok(())
+	}
 }
 
 #[derive(Debug)]
 pub(crate) struct MemDirectory {
 	inner: Arc<RwLock<BTreeMap<String, Box<dyn VfsNode>>>>,
-	attr: FileAttr,
+	attr: Arc<RwLock<FileAttr>>,
 }
 
 impl MemDirectory {
@@ -476,13 +551,13 @@ impl MemDirectory {
 
 		Self {
 			inner: Arc::new(RwLock::new(BTreeMap::new())),
-			attr: FileAttr {
+			attr: Arc::new(RwLock::new(FileAttr {
 				st_mode: mode | AccessPermission::S_IFDIR,
 				st_atim: t,
 				st_mtim: t,
 				st_ctim: t,
 				..Default::default()
-			},
+			})),
 		}
 	}
 
@@ -593,12 +668,38 @@ impl VfsNode for MemDirectory {
 
 	fn get_object(&self, _opt: OpenOption) -> io::Result<Arc<RwLock<Fd>>> {
 		Ok(Arc::new(RwLock::new(
-			MemDirectoryInterface::new(self.inner.clone()).into(),
+			MemDirectoryInterface::new(self.inner.clone(), self.attr.clone()).into(),
 		)))
 	}
 
 	fn get_file_attributes(&self) -> io::Result<FileAttr> {
-		Ok(self.attr)
+		block_on(async { Ok(*self.attr.read().await) }, None)
+	}
+
+	fn traverse_set_times(
+		&self,
+		path: &str,
+		atime: Option<timespec>,
+		mtime: Option<timespec>,
+	) -> io::Result<()> {
+		let (component, rest) = path.split_once('/').unwrap_or((path, ""));
+
+		block_on(
+			async {
+				if component.is_empty() {
+					set_times(&mut *self.attr.write().await, atime, mtime);
+					return Ok(());
+				}
+
+				let inner = self.inner.read().await;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
+				if !rest.is_empty() && node.get_kind() != NodeKind::Directory {
+					return Err(Errno::Notdir);
+				}
+				node.traverse_set_times(rest, atime, mtime)
+			},
+			None,
+		)
 	}
 
 	fn traverse_mkdir(&self, path: &str, mode: AccessPermission) -> io::Result<()> {
@@ -678,6 +779,59 @@ impl VfsNode for MemDirectory {
 					return Err(Errno::Isdir);
 				}
 
+				Ok(())
+			},
+			None,
+		)
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		block_on(
+			async {
+				let (old_component, old_rest) = old.split_once('/').unwrap_or((old, ""));
+				let (new_component, new_rest) = new.split_once('/').unwrap_or((new, ""));
+				if old_component.is_empty() || new_component.is_empty() {
+					return Err(Errno::Inval);
+				}
+
+				if !old_rest.is_empty() && !new_rest.is_empty() && old_component == new_component {
+					let inner = self.inner.read().await;
+					let directory = inner.get(old_component).ok_or(Errno::Noent)?;
+					if directory.get_kind() != NodeKind::Directory {
+						return Err(Errno::Notdir);
+					}
+					return directory.traverse_rename(old_rest, new_rest);
+				}
+
+				// Moving between directories is not supported yet.
+				if !old_rest.is_empty() || !new_rest.is_empty() {
+					return Err(Errno::Xdev);
+				}
+
+				let mut guard = self.inner.write().await;
+				let kind = guard.get(old_component).ok_or(Errno::Noent)?.get_kind();
+				if (old.ends_with('/') || new.ends_with('/')) && kind != NodeKind::Directory {
+					return Err(Errno::Notdir);
+				}
+				if old_component == new_component {
+					return Ok(());
+				}
+
+				if let Some(target) = guard.get(new_component) {
+					match (kind, target.get_kind()) {
+						(NodeKind::File, NodeKind::Directory) => return Err(Errno::Isdir),
+						(NodeKind::Directory, NodeKind::File) => return Err(Errno::Notdir),
+						(NodeKind::Directory, NodeKind::Directory)
+							if !target.traverse_readdir("")?.is_empty() =>
+						{
+							return Err(Errno::Notempty);
+						}
+						_ => {}
+					}
+				}
+
+				let node = guard.remove(old_component).unwrap();
+				guard.insert(new_component.to_owned(), node);
 				Ok(())
 			},
 			None,
@@ -875,5 +1029,157 @@ mod tests {
 	fn rmdir_missing_fails() {
 		let root = root();
 		assert_eq!(root.traverse_rmdir("a"), Err(Errno::Noent));
+	}
+
+	#[test]
+	fn rename_file() {
+		let root = root();
+		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
+		assert!(root.traverse_rename("a", "b").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["b"]);
+	}
+
+	#[test]
+	fn rename_nested_dir() {
+		let root = root();
+		assert!(root.traverse_mkdir("p", MODE).is_ok());
+		assert!(root.traverse_mkdir("p/d", MODE).is_ok());
+		assert!(root.traverse_rename("p/d", "p/e").is_ok());
+		assert_eq!(names(&root.traverse_readdir("p").unwrap()), ["e"]);
+	}
+
+	#[test]
+	fn rename_missing_fails() {
+		let root = root();
+		assert_eq!(root.traverse_rename("a", "b"), Err(Errno::Noent));
+	}
+
+	#[test]
+	fn rename_file_over_file() {
+		let root = root();
+		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
+		assert!(root.traverse_create_file("b", &[], MODE).is_ok());
+		assert!(root.traverse_rename("a", "b").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["b"]);
+	}
+
+	#[test]
+	fn rename_file_over_dir_fails() {
+		let root = root();
+		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
+		assert!(root.traverse_mkdir("b", MODE).is_ok());
+		assert_eq!(root.traverse_rename("a", "b"), Err(Errno::Isdir));
+	}
+
+	#[test]
+	fn rename_dir_over_file_fails() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+		assert!(root.traverse_create_file("b", &[], MODE).is_ok());
+		assert_eq!(root.traverse_rename("a", "b"), Err(Errno::Notdir));
+	}
+
+	#[test]
+	fn rename_dir_over_dir() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+		assert!(root.traverse_mkdir("b", MODE).is_ok());
+		assert!(root.traverse_create_file("b/c", &[], MODE).is_ok());
+		assert!(root.traverse_mkdir("e", MODE).is_ok());
+		assert_eq!(root.traverse_rename("a", "b"), Err(Errno::Notempty));
+		assert!(root.traverse_rename("a", "e").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["b", "e"]);
+	}
+
+	#[test]
+	fn rename_trailing_slash() {
+		let root = root();
+		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
+		assert_eq!(root.traverse_rename("a/", "b"), Err(Errno::Notdir));
+		assert!(root.traverse_mkdir("d", MODE).is_ok());
+		assert!(root.traverse_rename("d/", "e").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["a", "e"]);
+	}
+
+	#[test]
+	fn rename_cross_dir_fails() {
+		let root = root();
+		assert!(root.traverse_mkdir("x", MODE).is_ok());
+		assert!(root.traverse_mkdir("y", MODE).is_ok());
+		assert!(root.traverse_create_file("x/a", &[], MODE).is_ok());
+		assert_eq!(root.traverse_rename("x/a", "y/a"), Err(Errno::Xdev));
+	}
+
+	#[test]
+	fn rename_to_self() {
+		let root = root();
+		assert!(root.traverse_create_file("a", &[], MODE).is_ok());
+		assert!(root.traverse_rename("a", "a").is_ok());
+		assert_eq!(names(&root.traverse_readdir("").unwrap()), ["a"]);
+	}
+
+	fn ts(tv_sec: i64, tv_nsec: i32) -> timespec {
+		timespec { tv_sec, tv_nsec }
+	}
+
+	fn pair(t: timespec) -> (i64, i32) {
+		(t.tv_sec, t.tv_nsec)
+	}
+
+	#[test]
+	fn set_times_file() {
+		let root = root();
+		root.traverse_create_file("f", &[], MODE).unwrap();
+		let obj = root.traverse_open("f", OpenOption::O_RDWR, MODE).unwrap();
+		let fstat = || block_on(async { obj.read().await.fstat().await }, None).unwrap();
+		let mtime = pair(fstat().st_mtim);
+
+		block_on(
+			async { obj.read().await.set_times(Some(ts(10, 5)), None).await },
+			None,
+		)
+		.unwrap();
+		let attr = fstat();
+		assert_eq!(pair(attr.st_atim), (10, 5));
+		assert_eq!(pair(attr.st_mtim), mtime);
+
+		block_on(
+			async { obj.read().await.set_times(None, Some(ts(20, 7))).await },
+			None,
+		)
+		.unwrap();
+		let attr = fstat();
+		assert_eq!(pair(attr.st_mtim), (20, 7));
+		assert_eq!(pair(attr.st_atim), (10, 5));
+	}
+
+	#[test]
+	fn set_times_dir() {
+		let root = root();
+		root.traverse_mkdir("d", MODE).unwrap();
+		let obj = root
+			.traverse_open("d", OpenOption::O_DIRECTORY, MODE)
+			.unwrap();
+
+		block_on(
+			async { obj.read().await.set_times(None, Some(ts(30, 1))).await },
+			None,
+		)
+		.unwrap();
+		let attr = block_on(async { obj.read().await.fstat().await }, None).unwrap();
+		assert_eq!(pair(attr.st_mtim), (30, 1));
+		assert_eq!(pair(root.traverse_stat("d").unwrap().st_mtim), (30, 1));
+	}
+
+	#[test]
+	fn set_times_path() {
+		let root = root();
+		assert!(root.traverse_create_file("f", &[], MODE).is_ok());
+		assert!(root.traverse_set_times("f", Some(ts(50, 3)), None).is_ok());
+		assert_eq!(pair(root.traverse_stat("f").unwrap().st_atim), (50, 3));
+		assert!(root.traverse_mkdir("d", MODE).is_ok());
+		assert!(root.traverse_set_times("d", None, Some(ts(60, 4))).is_ok());
+		assert_eq!(pair(root.traverse_stat("d").unwrap().st_mtim), (60, 4));
+		assert!(root.traverse_set_times("d/f", None, None).is_err());
 	}
 }
