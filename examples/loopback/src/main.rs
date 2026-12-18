@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "hermit")]
 use hermit as _;
+use socket2::{Domain, Socket, Type};
 
 const TO_SEND: &[u8] = b"hello loopback";
 
@@ -112,6 +113,31 @@ fn read_vectored(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+/// A socket bound before `connect` must connect from the bound address and port.
+fn bound_connect(addr: SocketAddr, local: SocketAddr) -> io::Result<()> {
+	let listener = TcpListener::bind(addr)?;
+	let t = thread::spawn(move || -> io::Result<SocketAddr> {
+		let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+		socket.bind(&local.into())?;
+		socket.connect(&addr.into())?;
+		let mut client = TcpStream::from(socket);
+		let local_addr = client.local_addr()?;
+		client.shutdown(Shutdown::Write)?;
+		client.read_to_end(&mut Vec::new())?;
+		Ok(local_addr)
+	});
+
+	let (mut socket, peer) = listener.accept()?;
+	socket.read_to_end(&mut Vec::new())?;
+	drop(socket);
+
+	let local_addr = t.join().unwrap()?;
+	assert_eq!(local_addr, local);
+	assert_eq!(peer, local);
+	eprintln!("bound connect on {addr}: ok");
+	Ok(())
+}
+
 /// Dropping a stream must not wait until the peer closes its side, too.
 fn close_while_peer_open(addr: SocketAddr) -> io::Result<()> {
 	let done = Arc::new(AtomicBool::new(false));
@@ -145,6 +171,36 @@ fn close_while_peer_open(addr: SocketAddr) -> io::Result<()> {
 	done.store(true, Ordering::Relaxed);
 	watchdog.join().unwrap();
 	drop(socket);
+	Ok(())
+}
+
+/// Connecting to a port without a listener must fail with `ConnectionRefused`.
+fn connect_refused(addr: SocketAddr) -> io::Result<()> {
+	let done = Arc::new(AtomicBool::new(false));
+	let watchdog = {
+		let done = done.clone();
+		thread::spawn(move || {
+			for _ in 0..100 {
+				if done.load(Ordering::Relaxed) {
+					return;
+				}
+				thread::sleep(Duration::from_millis(100));
+			}
+			eprintln!("connect_refused on {addr}: connect did not return");
+			std::process::exit(1);
+		})
+	};
+
+	let err = TcpStream::connect(addr).expect_err("connected without a listener");
+	assert_eq!(
+		err.kind(),
+		io::ErrorKind::ConnectionRefused,
+		"connect_refused on {addr}: {err}"
+	);
+	eprintln!("connect_refused on {addr}: ok");
+
+	done.store(true, Ordering::Relaxed);
+	watchdog.join().unwrap();
 	Ok(())
 }
 
@@ -188,11 +244,31 @@ fn main() -> io::Result<()> {
 		read_vectored(addr)?;
 	}
 
+	for (addr, local) in [
+		(
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9979)),
+		),
+		(
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9979)),
+		),
+	] {
+		bound_connect(addr, local)?;
+	}
+
 	for addr in [
 		SocketAddr::from((Ipv4Addr::LOCALHOST, 9979)),
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9979)),
 	] {
 		close_while_peer_open(addr)?;
+	}
+
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9978)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
+	] {
+		connect_refused(addr)?;
 	}
 
 	Ok(())

@@ -8,7 +8,7 @@ use hermit_sync::SpinMutex;
 use smoltcp::iface;
 use smoltcp::socket::tcp;
 use smoltcp::time::Duration;
-use smoltcp::wire::{IpEndpoint, Ipv4Address, Ipv6Address};
+use smoltcp::wire::{IpEndpoint, IpListenEndpoint, Ipv4Address, Ipv6Address};
 
 use super::{DEFAULT_BACKLOG, SHUT_RD, SHUT_RDWR, SHUT_WR, SOMAXCONN};
 use crate::config::DEFAULT_KEEP_ALIVE_INTERVAL;
@@ -251,12 +251,21 @@ impl ObjectInterface for Socket {
 			return Err(Errno::Io);
 		};
 
-		self.with_context(|socket, cx| socket.connect(cx, endpoint, get_ephemeral_port()))
+		let local_endpoint = IpListenEndpoint {
+			addr: (!self.endpoint.addr.is_unspecified()).then_some(self.endpoint.addr),
+			port: match self.endpoint.port {
+				0 => get_ephemeral_port(),
+				port => port,
+			},
+		};
+		self.with_context(|socket, cx| socket.connect(cx, endpoint, local_endpoint))
 			.map_err(|_| Errno::Io)?;
 
 		future::poll_fn(|cx| {
 			self.with(|socket| match socket.state() {
-				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Fault)),
+				// smoltcp closes the socket when the peer answers the SYN with a RST,
+				// i.e., when nothing listens on the remote port.
+				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Connrefused)),
 				tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
 				tcp::State::SynSent | tcp::State::SynReceived => {
 					socket.register_send_waker(cx.waker());
