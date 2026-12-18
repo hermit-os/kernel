@@ -100,7 +100,7 @@ impl TaskStacks {
 	pub fn from_boot_stacks() -> TaskStacks {
 		let core_local = CoreLocal::get();
 		let kernel = core_local
-			.kernel_stack
+			.boot_stack_alloc
 			.borrow()
 			.as_ref()
 			.expect("no kernel stack")
