@@ -23,6 +23,7 @@ use super::timer_interrupts::{Source, create_timer_abs};
 use crate::arch::kernel::core_local::*;
 use crate::arch::kernel::processor::{self, FPUState};
 use crate::arch::kernel::scheduler::TaskStacks;
+use crate::executor::TaskNotify;
 use crate::fd::{Fd, RawFd, stdio};
 use crate::scheduler::CoreId;
 
@@ -347,6 +348,8 @@ pub(crate) struct Task {
 	pub stacks: TaskStacks,
 	/// Mapping between file descriptor and the referenced IO interface
 	pub object_map: Arc<RwSpinLock<HashMap<RawFd, Arc<async_lock::RwLock<Fd>>, RandomState>>>,
+	/// Notification used by `block_on` to wake up this task
+	pub notify: Arc<TaskNotify>,
 	/// Task Thread-Local-Storage (TLS)
 	#[cfg(not(feature = "common-os"))]
 	pub tls: Option<Tls>,
@@ -381,6 +384,7 @@ impl Task {
 			core_id,
 			stacks,
 			object_map,
+			notify: Arc::new(TaskNotify::new()),
 			#[cfg(not(feature = "common-os"))]
 			tls: None,
 			#[cfg(all(target_arch = "x86_64", feature = "common-os"))]
@@ -429,6 +433,7 @@ impl Task {
 			core_id,
 			stacks: TaskStacks::from_boot_stacks(),
 			object_map: OBJECT_MAP.get().unwrap().clone(),
+			notify: Arc::new(TaskNotify::new()),
 			#[cfg(not(feature = "common-os"))]
 			tls,
 			#[cfg(all(target_arch = "x86_64", feature = "common-os"))]
