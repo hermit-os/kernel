@@ -452,6 +452,50 @@ pub fn remove_dir(path: &str) -> io::Result<()> {
 	})
 }
 
+/// Checks the rename of `old` to `new` according to rename(2).
+///
+/// `source` contains the attributes of `old`, `target` those of `new` if it
+/// exists, and `is_empty` tells whether `new` is an empty directory. Returns
+/// `false` if both are the same path, so there is nothing to do.
+pub(crate) fn check_rename(
+	old: &str,
+	new: &str,
+	source: &FileAttr,
+	target: Option<&FileAttr>,
+	is_empty: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+	let is_dir = |attr: &FileAttr| attr.st_mode.contains(AccessPermission::S_IFDIR);
+	let components = |path: &str| -> Vec<String> {
+		path.split('/')
+			.filter(|component| !component.is_empty())
+			.map(String::from)
+			.collect()
+	};
+
+	let source_is_dir = is_dir(source);
+	if (old.ends_with('/') || new.ends_with('/')) && !source_is_dir {
+		return Err(Errno::Notdir);
+	}
+	if components(old) == components(new) {
+		return Ok(false);
+	}
+	// A directory cannot be moved into itself.
+	if source_is_dir && components(new).starts_with(&components(old)) {
+		return Err(Errno::Inval);
+	}
+
+	if let Some(target) = target {
+		match (source_is_dir, is_dir(target)) {
+			(false, true) => return Err(Errno::Isdir),
+			(true, false) => return Err(Errno::Notdir),
+			(true, true) if !is_empty()? => return Err(Errno::Notempty),
+			_ => {}
+		}
+	}
+
+	Ok(true)
+}
+
 /// Renames a file or directory, replacing `new` if it exists.
 pub fn rename(old: &str, new: &str) -> io::Result<()> {
 	with_relative_filename(old, |old| {
@@ -723,4 +767,107 @@ pub(crate) fn sync() -> io::Result<()> {
 	vfat::sync()?;
 
 	Ok(())
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	fn dir() -> FileAttr {
+		FileAttr {
+			st_mode: AccessPermission::S_IFDIR | AccessPermission::from_bits(0o755).unwrap(),
+			..Default::default()
+		}
+	}
+
+	fn file() -> FileAttr {
+		FileAttr {
+			st_mode: AccessPermission::S_IFREG | AccessPermission::from_bits(0o644).unwrap(),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn rename_to_new_path() {
+		assert_eq!(
+			check_rename("a", "b", &file(), None, || unreachable!()),
+			Ok(true)
+		);
+	}
+
+	#[test]
+	fn same_path() {
+		assert_eq!(
+			check_rename("d", "d/", &dir(), Some(&dir()), || unreachable!()),
+			Ok(false)
+		);
+		assert_eq!(
+			check_rename("a/b", "a//b", &file(), Some(&file()), || unreachable!()),
+			Ok(false)
+		);
+	}
+
+	#[test]
+	fn trailing_slash_on_file() {
+		assert_eq!(
+			check_rename("a/", "b", &file(), None, || unreachable!()),
+			Err(Errno::Notdir)
+		);
+		assert_eq!(
+			check_rename("a", "b/", &file(), None, || unreachable!()),
+			Err(Errno::Notdir)
+		);
+	}
+
+	#[test]
+	fn file_onto_directory() {
+		assert_eq!(
+			check_rename("a", "d", &file(), Some(&dir()), || unreachable!()),
+			Err(Errno::Isdir)
+		);
+	}
+
+	#[test]
+	fn directory_onto_file() {
+		assert_eq!(
+			check_rename("d", "a", &dir(), Some(&file()), || unreachable!()),
+			Err(Errno::Notdir)
+		);
+	}
+
+	#[test]
+	fn directory_onto_directory() {
+		assert_eq!(
+			check_rename("d", "e", &dir(), Some(&dir()), || Ok(true)),
+			Ok(true)
+		);
+		assert_eq!(
+			check_rename("d", "e", &dir(), Some(&dir()), || Ok(false)),
+			Err(Errno::Notempty)
+		);
+		assert_eq!(
+			check_rename("d", "e", &dir(), Some(&dir()), || Err(Errno::Io)),
+			Err(Errno::Io)
+		);
+	}
+
+	#[test]
+	fn directory_into_itself() {
+		assert_eq!(
+			check_rename("d", "d/e", &dir(), None, || unreachable!()),
+			Err(Errno::Inval)
+		);
+		assert_eq!(
+			check_rename("d", "de", &dir(), None, || unreachable!()),
+			Ok(true)
+		);
+	}
+
+	#[test]
+	fn file_onto_file() {
+		assert_eq!(
+			check_rename("a", "b", &file(), Some(&file()), || unreachable!()),
+			Ok(true)
+		);
+	}
 }

@@ -13,7 +13,7 @@ use async_lock::{Mutex, RwLock};
 use crate::errno::Errno;
 use crate::executor::block_on;
 use crate::fd::{AccessPermission, Fd, ObjectInterface, OpenOption, PollEvent};
-use crate::fs::{DirectoryEntry, FileAttr, FileType, NodeKind, SeekWhence, VfsNode};
+use crate::fs::{self, DirectoryEntry, FileAttr, FileType, NodeKind, SeekWhence, VfsNode};
 use crate::syscalls::DirentFormat;
 use crate::time::timespec;
 use crate::{arch, io};
@@ -489,37 +489,15 @@ impl MemDirectory {
 	/// Moves `old` to `new` with the semantics of rename(2). `new` may be in
 	/// another directory, but on another file system, `EXDEV` is returned.
 	fn move_entry(&self, old: &str, new: &str) -> io::Result<()> {
-		let is_dir = |attr: &FileAttr| attr.st_mode.contains(AccessPermission::S_IFDIR);
-		let components = |path: &str| -> Vec<String> {
-			path.split('/')
-				.filter(|component| !component.is_empty())
-				.map(str::to_owned)
-				.collect()
-		};
-
-		let source_is_dir = is_dir(&self.traverse_lstat(old)?);
-		if (old.ends_with('/') || new.ends_with('/')) && !source_is_dir {
-			return Err(Errno::Notdir);
-		}
-		if components(old) == components(new) {
-			return Ok(());
-		}
-		// A directory cannot be moved into itself.
-		if source_is_dir && components(new).starts_with(&components(old)) {
-			return Err(Errno::Inval);
-		}
-
-		match self.traverse_lstat(new) {
-			Ok(target) => match (source_is_dir, is_dir(&target)) {
-				(false, true) => return Err(Errno::Isdir),
-				(true, false) => return Err(Errno::Notdir),
-				(true, true) if !self.traverse_readdir(new)?.is_empty() => {
-					return Err(Errno::Notempty);
-				}
-				_ => {}
-			},
-			Err(Errno::Noent) => {}
+		let source = self.traverse_lstat(old)?;
+		let target = match self.traverse_lstat(new) {
+			Ok(target) => Some(target),
+			Err(Errno::Noent) => None,
 			Err(err) => return Err(err),
+		};
+		let is_empty = || Ok(self.traverse_readdir(new)?.is_empty());
+		if !fs::check_rename(old, new, &source, target.as_ref(), is_empty)? {
+			return Ok(());
 		}
 
 		let mut node = Some(self.traverse_detach(old)?);

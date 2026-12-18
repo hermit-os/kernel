@@ -585,6 +585,15 @@ fn file_attr(size: u64, kind: NodeKind) -> FileAttr {
 	}
 }
 
+/// Builds the `FileAttr` of `entry`, which is sufficient to check a rename.
+fn entry_kind_attr(entry: &FileEntry) -> FileAttr {
+	if entry.is_directory() {
+		file_attr(0, NodeKind::Directory)
+	} else {
+		file_attr(entry.len(), NodeKind::File)
+	}
+}
+
 /// Lists the entries of the directory at `path`, relative to the FAT root.
 async fn readdir_at(
 	volume: &FatVolume<FatStream>,
@@ -738,26 +747,24 @@ impl VfsNode for VfatDirectory {
 					} else {
 						Errno::Noent
 					})?;
-				if (old.ends_with('/') || new.ends_with('/')) && !source.is_directory() {
-					return Err(Errno::Notdir);
-				}
-				if old_full == new_full {
-					return Ok(());
-				}
-				if is_root(&new_full) {
+				if is_root(&new_full) && old_full != new_full {
 					return Err(Errno::Busy);
 				}
 
 				let (parent, target) = resolve(&volume, &new_full).await?;
 				// FAT names are case-insensitive, so the target may be the source itself.
-				if let Some(target) = target
-					&& !old_full.eq_ignore_ascii_case(&new_full)
-				{
-					match (source.is_directory(), target.is_directory()) {
-						(false, true) => return Err(Errno::Isdir),
-						(true, false) => return Err(Errno::Notdir),
-						_ => {}
-					}
+				let target = target.filter(|_| !old_full.eq_ignore_ascii_case(&new_full));
+				// Deleting a non-empty directory below fails with `ENOTEMPTY`.
+				if !fs::check_rename(
+					old,
+					new,
+					&entry_kind_attr(&source),
+					target.as_ref().map(entry_kind_attr).as_ref(),
+					|| Ok(true),
+				)? {
+					return Ok(());
+				}
+				if let Some(target) = target {
 					modified();
 					volume.delete(&target).await.map_err(map_err)?;
 				}
