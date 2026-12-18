@@ -5140,13 +5140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zero-bench"
-version = "0.1.0"
-dependencies = [
- "hermit",
-]
-
-[[package]]
 name = "zerocopy"
 version = "0.8.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
