@@ -591,7 +591,14 @@ async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {
 		for poll_fd in &mut *fds {
 			let fd = poll_fd.fd;
 			poll_fd.revents = PollEvent::empty();
+			// A negative descriptor is ignored.
+			if fd < 0 {
+				continue;
+			}
+			// A descriptor that is not open is reported right away.
 			let Ok(obj) = core_scheduler().get_object(fd) else {
+				counter += 1;
+				poll_fd.revents = PollEvent::POLLNVAL;
 				continue;
 			};
 
