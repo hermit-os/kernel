@@ -142,6 +142,12 @@ impl TryFrom<&SocketOptionValue<'_>> for bool {
 pub(crate) enum SocketOptionTcp {
 	#[doc(alias = "TCP_NODELAY")]
 	TcpNoDelay = 1,
+	#[doc(alias = "TCP_KEEPIDLE")]
+	KeepIdle = 4,
+	#[doc(alias = "TCP_KEEPINTVL")]
+	KeepIntvl = 5,
+	#[doc(alias = "TCP_KEEPCNT")]
+	KeepCnt = 6,
 }
 
 #[derive(TryFromPrimitive, IntoPrimitive, PartialEq, Eq, Clone, Copy, Debug)]
