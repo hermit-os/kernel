@@ -10,6 +10,6 @@ hermit = { path = "../../crates/hermit", default-features = false }
 hermit-abi = { path = "../../crates/hermit-abi" }
 
 [features]
-default = ["hermit/acpi", "hermit/net", "hermit/pci", "hermit/pci-ids", "hermit/tcp"]
+default = ["hermit/acpi", "hermit/net", "hermit/pci", "hermit/pci-ids", "hermit/tcp", "hermit/udp"]
 
 [lints]

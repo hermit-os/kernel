@@ -57,6 +57,16 @@ fn socket_name(
 	local
 }
 
+fn configured_source_address(
+	addresses: impl IntoIterator<Item = IpAddress>,
+	selected: IpAddress,
+) -> Option<IpAddress> {
+	addresses
+		.into_iter()
+		.any(|address| address == selected)
+		.then_some(selected)
+}
+
 pub struct Socket {
 	handle: Handle,
 	is_nonblocking: bool,
@@ -287,7 +297,13 @@ impl ObjectInterface for Socket {
 			let nic = guard.as_nic_mut().ok()?;
 			match dst {
 				IpAddress::Ipv4(dst) => nic.iface.get_source_address_ipv4(&dst).map(Into::into),
-				IpAddress::Ipv6(dst) => Some(nic.iface.get_source_address_ipv6(&dst).into()),
+				IpAddress::Ipv6(dst) => {
+					let selected: IpAddress = nic.iface.get_source_address_ipv6(&dst).into();
+					configured_source_address(
+						nic.iface.ip_addrs().iter().map(|cidr| cidr.address()),
+						selected,
+					)
+				}
 			}
 		});
 		Ok(Some(Endpoint::Ip(local)))
@@ -353,6 +369,21 @@ mod tests {
 			Some(source.into())
 		});
 		assert_eq!(name, IpEndpoint::new(source.into(), local.port));
+	}
+
+	#[test]
+	fn connected_wildcard_keeps_ipv6_wildcard_for_unassigned_source() {
+		let local = IpEndpoint::new(Ipv6Address::UNSPECIFIED.into(), 1234);
+		let selected = Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1).into();
+		let assigned = Ipv6Address::LOCALHOST.into();
+		let peer = IpEndpoint::new(
+			Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 2).into(),
+			4321,
+		);
+		let name = socket_name(local, Some(peer), |_| {
+			configured_source_address([assigned], selected)
+		});
+		assert_eq!(name, local);
 	}
 
 	#[test]
