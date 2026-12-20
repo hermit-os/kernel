@@ -2,16 +2,17 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::future;
+use core::sync::atomic::{AtomicU16, Ordering};
 use core::task::Poll;
 
 use hermit_sync::SpinMutex;
 use smoltcp::iface;
 use smoltcp::socket::tcp;
 use smoltcp::time::Duration;
-use smoltcp::wire::{IpEndpoint, Ipv4Address, Ipv6Address};
+use smoltcp::wire::{IpEndpoint, IpListenEndpoint, Ipv4Address, Ipv6Address};
 
 use super::{DEFAULT_BACKLOG, SHUT_RD, SHUT_RDWR, SHUT_WR, SOMAXCONN};
-use crate::config::DEFAULT_KEEP_ALIVE_INTERVAL;
+use crate::config::DEFAULT_TCP_KEEPIDLE;
 use crate::errno::Errno;
 use crate::executor::network::{Handle, NIC, wake_network_waker};
 use crate::fd::{
@@ -20,6 +21,9 @@ use crate::fd::{
 };
 use crate::io;
 use crate::syscalls::socket::Af;
+
+/// Upper limit for `TCP_KEEPIDLE` in seconds, as on Linux.
+const MAX_TCP_KEEPIDLE: u16 = 0x7fff;
 
 fn get_ephemeral_port() -> u16 {
 	static LOCAL_ENDPOINT_LOCK: SpinMutex<u16> = SpinMutex::new(49152);
@@ -37,6 +41,8 @@ pub struct Socket {
 	endpoint: IpEndpoint,
 	is_nonblocking: bool,
 	is_listen: bool,
+	/// `TCP_KEEPIDLE` in seconds. Only has an effect while `SO_KEEPALIVE` is enabled.
+	keep_idle: AtomicU16,
 }
 
 impl Socket {
@@ -57,7 +63,12 @@ impl Socket {
 			endpoint,
 			is_nonblocking: false,
 			is_listen: false,
+			keep_idle: AtomicU16::new(DEFAULT_TCP_KEEPIDLE),
 		}
+	}
+
+	fn keep_idle(&self) -> Duration {
+		Duration::from_secs(self.keep_idle.load(Ordering::Relaxed).into())
 	}
 
 	fn with<R>(&self, f: impl FnOnce(&mut tcp::Socket<'_>) -> R) -> R {
@@ -251,12 +262,21 @@ impl ObjectInterface for Socket {
 			return Err(Errno::Io);
 		};
 
-		self.with_context(|socket, cx| socket.connect(cx, endpoint, get_ephemeral_port()))
+		let local_endpoint = IpListenEndpoint {
+			addr: (!self.endpoint.addr.is_unspecified()).then_some(self.endpoint.addr),
+			port: match self.endpoint.port {
+				0 => get_ephemeral_port(),
+				port => port,
+			},
+		};
+		self.with_context(|socket, cx| socket.connect(cx, endpoint, local_endpoint))
 			.map_err(|_| Errno::Io)?;
 
 		future::poll_fn(|cx| {
 			self.with(|socket| match socket.state() {
-				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Fault)),
+				// smoltcp closes the socket when the peer answers the SYN with a RST,
+				// i.e., when nothing listens on the remote port.
+				tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(Errno::Connrefused)),
 				tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
 				tcp::State::SynSent | tcp::State::SynReceived => {
 					socket.register_send_waker(cx.waker());
@@ -311,7 +331,7 @@ impl ObjectInterface for Socket {
 		let mut guard = NIC.lock();
 		let nic = guard.as_nic_mut().map_err(|_| Errno::Io)?;
 		let socket = nic.get_mut_socket::<tcp::Socket<'_>>(connection_handle);
-		socket.set_keep_alive(Some(Duration::from_millis(DEFAULT_KEEP_ALIVE_INTERVAL)));
+		socket.set_keep_alive(Some(self.keep_idle()));
 		let endpoint = Endpoint::Ip(socket.remote_endpoint().unwrap());
 		let nagle_enabled = socket.nagle_enabled();
 
@@ -330,6 +350,7 @@ impl ObjectInterface for Socket {
 			endpoint: self.endpoint,
 			is_nonblocking: self.is_nonblocking,
 			is_listen: false,
+			keep_idle: AtomicU16::new(self.keep_idle.load(Ordering::Relaxed)),
 		};
 
 		Ok((Arc::new(async_lock::RwLock::new(socket.into())), endpoint))
@@ -398,13 +419,30 @@ impl ObjectInterface for Socket {
 				}
 				Ok(())
 			}
+			SocketOption::TcpOption(SocketOptionTcp::KeepIdle) => {
+				let keep_idle: i32 = (&optval).try_into()?;
+				let keep_idle = u16::try_from(keep_idle)
+					.ok()
+					.filter(|secs| (1..=MAX_TCP_KEEPIDLE).contains(secs))
+					.ok_or(Errno::Inval)?;
+				self.keep_idle.store(keep_idle, Ordering::Relaxed);
+
+				for handle in self.handle.iter().copied() {
+					let socket = nic.get_mut_socket::<tcp::Socket<'_>>(handle);
+					if socket.keep_alive().is_some() {
+						socket.set_keep_alive(Some(self.keep_idle()));
+					}
+				}
+
+				Ok(())
+			}
+			// smoltcp sends all probes at the same interval and does not count them.
+			SocketOption::TcpOption(SocketOptionTcp::KeepIntvl | SocketOptionTcp::KeepCnt) => {
+				Err(Errno::Noprotoopt)
+			}
 			SocketOption::SocketOption(SocketOptionSocket::KeepAlive) => {
 				let keepalive: bool = (&optval).try_into()?;
-				let keepalive = if keepalive {
-					Some(Duration::from_secs(120))
-				} else {
-					None
-				};
+				let keepalive = keepalive.then(|| self.keep_idle());
 
 				for i in self.handle.iter() {
 					let socket = nic.get_mut_socket::<tcp::Socket<'_>>(*i);
@@ -428,6 +466,12 @@ impl ObjectInterface for Socket {
 		match opt {
 			SocketOption::TcpOption(SocketOptionTcp::TcpNoDelay) => {
 				Ok((!socket.nagle_enabled()).into())
+			}
+			SocketOption::TcpOption(SocketOptionTcp::KeepIdle) => {
+				Ok(self.keep_idle.load(Ordering::Relaxed).into())
+			}
+			SocketOption::TcpOption(SocketOptionTcp::KeepIntvl | SocketOptionTcp::KeepCnt) => {
+				Err(Errno::Noprotoopt)
 			}
 			SocketOption::SocketOption(SocketOptionSocket::KeepAlive) => {
 				Ok(socket.keep_alive().is_some().into())

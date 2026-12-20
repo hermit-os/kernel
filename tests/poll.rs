@@ -93,6 +93,39 @@ fn poll_wakes_on_event_before_timeout() {
 	sys_close(fd);
 }
 
+/// A descriptor that is not open must be reported with POLLNVAL right away,
+/// and a negative descriptor must be ignored.
+#[test_case]
+fn poll_reports_invalid_fd() {
+	let fd = sys_eventfd(0, EventFlags::empty().bits());
+	assert!(fd >= 0);
+	assert_eq!(sys_close(fd), 0);
+	let mut fds = [
+		PollFd {
+			fd,
+			events: PollEvent::POLLIN,
+			revents: PollEvent::empty(),
+		},
+		PollFd {
+			fd: -1,
+			events: PollEvent::POLLIN,
+			revents: PollEvent::POLLIN,
+		},
+	];
+
+	let start = now_ms();
+	let ret = unsafe { sys_poll(fds.as_mut_ptr(), fds.len(), 5_000) };
+	let elapsed = now_ms() - start;
+
+	assert_eq!(ret, 1);
+	assert_eq!(fds[0].revents.bits(), PollEvent::POLLNVAL.bits());
+	assert!(fds[1].revents.is_empty());
+	assert!(
+		elapsed < 2_500,
+		"poll on a closed descriptor returned after {elapsed} ms"
+	);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn runtime_entry(_argc: i32, _argv: *const *const u8, _env: *const *const u8) -> ! {
 	test_main();

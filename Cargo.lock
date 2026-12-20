@@ -2414,6 +2414,8 @@ name = "loopback"
 version = "0.0.0"
 dependencies = [
  "hermit",
+ "hermit-abi 0.5.3",
+ "socket2",
 ]
 
 [[package]]

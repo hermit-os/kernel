@@ -34,8 +34,11 @@ pub fn add_current_core() {
 		.lock()
 		.take()
 		.expect("no pre-reserved stack for kernel");
-	tss.privilege_stack_table[0] = rsp.stack_end().into();
-	drop(CoreLocal::get().kernel_stack.replace(Some(rsp.leak())));
+	// Use the same value as `set_current_kernel_stack` does on task switches.
+	let top_of_stack = rsp.top_of_stack();
+	tss.privilege_stack_table[0] = top_of_stack.into();
+	CoreLocal::get().kernel_stack.set(top_of_stack.as_mut_ptr());
+	drop(CoreLocal::get().boot_stack_alloc.replace(Some(rsp.leak())));
 
 	// Allocate all ISTs for this core.
 	// Every task later gets its own IST, so the IST allocated here is only used by the Idle task.
