@@ -142,6 +142,12 @@ impl TryFrom<&SocketOptionValue<'_>> for bool {
 pub(crate) enum SocketOptionTcp {
 	#[doc(alias = "TCP_NODELAY")]
 	TcpNoDelay = 1,
+	#[doc(alias = "TCP_KEEPIDLE")]
+	KeepIdle = 4,
+	#[doc(alias = "TCP_KEEPINTVL")]
+	KeepIntvl = 5,
+	#[doc(alias = "TCP_KEEPCNT")]
+	KeepCnt = 6,
 }
 
 #[derive(TryFromPrimitive, IntoPrimitive, PartialEq, Eq, Clone, Copy, Debug)]
@@ -591,7 +597,14 @@ async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {
 		for poll_fd in &mut *fds {
 			let fd = poll_fd.fd;
 			poll_fd.revents = PollEvent::empty();
+			// A negative descriptor is ignored.
+			if fd < 0 {
+				continue;
+			}
+			// A descriptor that is not open is reported right away.
 			let Ok(obj) = core_scheduler().get_object(fd) else {
+				counter += 1;
+				poll_fd.revents = PollEvent::POLLNVAL;
 				continue;
 			};
 

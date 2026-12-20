@@ -2,6 +2,8 @@
 
 use std::io::{self, IoSliceMut, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+#[cfg(target_os = "hermit")]
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -9,6 +11,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "hermit")]
 use hermit as _;
+use socket2::{Domain, Socket, Type};
 
 const TO_SEND: &[u8] = b"hello loopback";
 
@@ -109,6 +112,106 @@ fn read_vectored(addr: SocketAddr) -> io::Result<()> {
 
 	done.store(true, Ordering::Relaxed);
 	watchdog.join().unwrap();
+	Ok(())
+}
+
+/// A socket bound before `connect` must connect from the bound address and port.
+fn bound_connect(addr: SocketAddr, local: SocketAddr) -> io::Result<()> {
+	let listener = TcpListener::bind(addr)?;
+	let t = thread::spawn(move || -> io::Result<SocketAddr> {
+		let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+		socket.bind(&local.into())?;
+		socket.connect(&addr.into())?;
+		let mut client = TcpStream::from(socket);
+		let local_addr = client.local_addr()?;
+		client.shutdown(Shutdown::Write)?;
+		client.read_to_end(&mut Vec::new())?;
+		Ok(local_addr)
+	});
+
+	let (mut socket, peer) = listener.accept()?;
+	socket.read_to_end(&mut Vec::new())?;
+	drop(socket);
+
+	let local_addr = t.join().unwrap()?;
+	assert_eq!(local_addr, local);
+	assert_eq!(peer, local);
+	eprintln!("bound connect on {addr}: ok");
+	Ok(())
+}
+
+#[cfg(target_os = "hermit")]
+fn getsockopt(socket: &impl AsRawFd, level: i32, name: i32) -> io::Result<i32> {
+	let mut value = 0i32;
+	let mut len = size_of::<i32>() as hermit_abi::socklen_t;
+	let ret = unsafe {
+		hermit_abi::getsockopt(
+			socket.as_raw_fd(),
+			level,
+			name,
+			(&raw mut value).cast(),
+			&raw mut len,
+		)
+	};
+	if ret < 0 {
+		return Err(io::Error::from_raw_os_error(-ret));
+	}
+	Ok(value)
+}
+
+#[cfg(target_os = "hermit")]
+fn setsockopt(socket: &impl AsRawFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+	let ret = unsafe {
+		hermit_abi::setsockopt(
+			socket.as_raw_fd(),
+			level,
+			name,
+			(&raw const value).cast(),
+			size_of::<i32>() as hermit_abi::socklen_t,
+		)
+	};
+	if ret < 0 {
+		return Err(io::Error::from_raw_os_error(-ret));
+	}
+	Ok(())
+}
+
+/// `TCP_KEEPIDLE` can be set independently of `SO_KEEPALIVE` and is inherited by accepted sockets.
+/// Unsupported keep-alive options must report an error.
+#[cfg(target_os = "hermit")]
+fn keepalive_options(addr: SocketAddr) -> io::Result<()> {
+	use hermit_abi::{
+		EINVAL, ENOPROTOOPT, IPPROTO_TCP, SOL_SOCKET, SO_KEEPALIVE, TCP_KEEPCNT, TCP_KEEPIDLE,
+		TCP_KEEPINTVL,
+	};
+
+	let listener = TcpListener::bind(addr)?;
+	setsockopt(&listener, IPPROTO_TCP, TCP_KEEPIDLE, 42)?;
+
+	let t = thread::spawn(move || TcpStream::connect(addr));
+	let (socket, _) = listener.accept()?;
+	let client = t.join().unwrap()?;
+	assert_eq!(getsockopt(&socket, IPPROTO_TCP, TCP_KEEPIDLE)?, 42);
+
+	setsockopt(&client, SOL_SOCKET, SO_KEEPALIVE, 0)?;
+	setsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE, 60)?;
+	assert_eq!(getsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE)?, 60);
+	assert_eq!(getsockopt(&client, SOL_SOCKET, SO_KEEPALIVE)?, 0);
+
+	for invalid in [-1, 0, 32768] {
+		let err = setsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE, invalid).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(EINVAL));
+	}
+	assert_eq!(getsockopt(&client, IPPROTO_TCP, TCP_KEEPIDLE)?, 60);
+
+	for unsupported in [TCP_KEEPINTVL, TCP_KEEPCNT] {
+		let err = setsockopt(&client, IPPROTO_TCP, unsupported, 1).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(ENOPROTOOPT));
+		let err = getsockopt(&client, IPPROTO_TCP, unsupported).unwrap_err();
+		assert_eq!(err.raw_os_error(), Some(ENOPROTOOPT));
+	}
+
+	eprintln!("keepalive_options on {addr}: ok");
 	Ok(())
 }
 
@@ -216,6 +319,27 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9977)),
 	] {
 		read_vectored(addr)?;
+	}
+
+	for (addr, local) in [
+		(
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv4Addr::LOCALHOST, 9979)),
+		),
+		(
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
+			SocketAddr::from((Ipv6Addr::LOCALHOST, 9979)),
+		),
+	] {
+		bound_connect(addr, local)?;
+	}
+
+	#[cfg(target_os = "hermit")]
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9980)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9980)),
+	] {
+		keepalive_options(addr)?;
 	}
 
 	for addr in [
