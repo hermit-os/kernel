@@ -247,12 +247,15 @@ pub unsafe extern "C" fn sys_getcwd(buf: *mut c_char, size: usize) -> *const c_c
 		return error(Errno::Noent);
 	};
 
-	if (cwd.count_bytes() + 1) > size {
+	let len = cwd.as_bytes_with_nul().len();
+	if len > size {
 		return error(Errno::Range);
 	}
 
+	// Copy only the path and its NUL. `cwd` is shorter than `size`, so
+	// copying `size` bytes would read past its allocation.
 	unsafe {
-		buf.copy_from(cwd.as_ptr(), size);
+		buf.copy_from_nonoverlapping(cwd.as_ptr(), len);
 	}
 
 	buf
