@@ -634,10 +634,7 @@ impl PerCoreScheduler {
 			.top_of_stack();
 		tss.privilege_stack_table[0] = rsp.into();
 
-		let _ = CoreLocal::get()
-			.kernel_stack
-			.borrow_mut()
-			.insert(current_task_borrowed.stacks.get_kernel_stack().weak());
+		CoreLocal::get().kernel_stack.set(rsp.as_mut_ptr());
 
 		let interrupt_stacks = current_task_borrowed.stacks.get_interrupt_stacks();
 		for (i, stack) in interrupt_stacks.iter().enumerate() {
