@@ -237,6 +237,8 @@ async fn dhcpv4_run() {
 		}
 
 		#[cfg(feature = "dns")]
+		// smoltcp has DNS_MAX_SERVER_COUNT=1, so configured DNS takes precedence
+		// and DHCP DNS is only used when no server was configured.
 		let mut servers = nic.configured_dns_servers.clone();
 		match event {
 			dhcpv4::Event::Configured(config) => {
@@ -252,6 +254,10 @@ async fn dhcpv4_run() {
 					}
 				} else {
 					warn!("No room for the DHCP address");
+				}
+				#[cfg(feature = "dns")]
+				for (index, server) in config.dns_servers.iter().enumerate() {
+					info!("DNS server {index}: {server}");
 				}
 			}
 			dhcpv4::Event::Deconfigured => info!("DHCP lost config!"),
@@ -608,7 +614,7 @@ mod dhcp_tests {
 
 	#[cfg(feature = "dns")]
 	#[test]
-	fn lease_dns_preserves_configured_servers_and_skips_duplicates() {
+	fn configured_dns_precedes_lease_dns_and_skips_duplicates() {
 		let first = Ipv4Address::new(192, 0, 2, 1);
 		let second = Ipv4Address::new(192, 0, 2, 2);
 		let mut servers = vec![IpAddress::Ipv4(first)];
