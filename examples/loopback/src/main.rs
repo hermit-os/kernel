@@ -1,7 +1,7 @@
 //! This example requires setting HERMIT_IP=127.0.0.1
 
 use std::io::{self, IoSliceMut, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 #[cfg(target_os = "hermit")]
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -251,6 +251,21 @@ fn close_while_peer_open(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+fn connected_udp_local_addr(addr: SocketAddr) -> io::Result<()> {
+	let bind_addr = if addr.is_ipv4() {
+		SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+	} else {
+		SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+	};
+	let socket = UdpSocket::bind(bind_addr)?;
+	socket.connect(addr)?;
+	let local = socket.local_addr()?;
+	assert_eq!(local.ip(), addr.ip());
+	assert_ne!(local.port(), 0);
+	eprintln!("connected UDP local address for {addr}: {local}");
+	Ok(())
+}
+
 /// Connecting to a port without a listener must fail with `ConnectionRefused`.
 fn connect_refused(addr: SocketAddr) -> io::Result<()> {
 	let done = Arc::new(AtomicBool::new(false));
@@ -354,6 +369,13 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9978)),
 	] {
 		connect_refused(addr)?;
+	}
+
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9981)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9981)),
+	] {
+		connected_udp_local_addr(addr)?;
 	}
 
 	Ok(())

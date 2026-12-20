@@ -5,7 +5,7 @@ use core::task::{Context, Poll};
 use hermit_sync::SpinMutex;
 use smoltcp::socket::udp;
 use smoltcp::socket::udp::UdpMetadata;
-use smoltcp::wire::{IpEndpoint, Ipv4Address, Ipv6Address};
+use smoltcp::wire::{IpAddress, IpEndpoint, Ipv4Address, Ipv6Address};
 
 use crate::errno::Errno;
 use crate::executor::block_on;
@@ -30,6 +30,41 @@ fn get_ephemeral_port() -> u16 {
 		*guard = 1024;
 	}
 	*guard
+}
+
+// Match smoltcp's source selection without making a wildcard bind permanent.
+fn socket_name(
+	mut local: IpEndpoint,
+	peer: Option<IpEndpoint>,
+	select: impl FnOnce(IpAddress) -> Option<IpAddress>,
+) -> IpEndpoint {
+	let selected = match (local.addr, peer.map(|p| p.addr)) {
+		(IpAddress::Ipv4(src), Some(IpAddress::Ipv4(dst)))
+			if src.is_unspecified() && !dst.is_unspecified() =>
+		{
+			select(dst.into())
+		}
+		(IpAddress::Ipv6(src), Some(IpAddress::Ipv6(dst)))
+			if src.is_unspecified() && !dst.is_unspecified() =>
+		{
+			select(dst.into())
+		}
+		_ => None,
+	};
+	if let Some(addr) = selected {
+		local.addr = addr;
+	}
+	local
+}
+
+fn configured_source_address(
+	addresses: impl IntoIterator<Item = IpAddress>,
+	selected: IpAddress,
+) -> Option<IpAddress> {
+	addresses
+		.into_iter()
+		.any(|address| address == selected)
+		.then_some(selected)
 }
 
 pub struct Socket {
@@ -257,7 +292,21 @@ impl ObjectInterface for Socket {
 	}
 
 	async fn getsockname(&self) -> io::Result<Option<Endpoint>> {
-		Ok(Some(Endpoint::Ip(self.local_endpoint)))
+		let local = socket_name(self.local_endpoint, self.remote_endpoint, |dst| {
+			let mut guard = NIC.lock();
+			let nic = guard.as_nic_mut().ok()?;
+			match dst {
+				IpAddress::Ipv4(dst) => nic.iface.get_source_address_ipv4(&dst).map(Into::into),
+				IpAddress::Ipv6(dst) => {
+					let selected: IpAddress = nic.iface.get_source_address_ipv6(&dst).into();
+					configured_source_address(
+						nic.iface.ip_addrs().iter().map(|cidr| cidr.address()),
+						selected,
+					)
+				}
+			}
+		});
+		Ok(Some(Endpoint::Ip(local)))
 	}
 
 	async fn getsockopt(&self, opt: SocketOption) -> io::Result<c_int> {
@@ -287,5 +336,75 @@ impl Drop for Socket {
 	fn drop(&mut self) {
 		let _ = block_on(self.close(), None);
 		NIC.lock().as_nic_mut().unwrap().destroy_socket(self.handle);
+	}
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn connected_wildcard_uses_selected_ipv4_source() {
+		let local = IpEndpoint::new(Ipv4Address::UNSPECIFIED.into(), 1234);
+		let source = Ipv4Address::new(192, 0, 2, 1);
+		let peer = IpEndpoint::new(Ipv4Address::new(192, 0, 2, 2).into(), 4321);
+		let name = socket_name(local, Some(peer), |dst| {
+			assert_eq!(dst, peer.addr);
+			Some(source.into())
+		});
+		assert_eq!(name, IpEndpoint::new(source.into(), local.port));
+		assert_eq!(socket_name(local, Some(peer), |_| None), local);
+	}
+
+	#[test]
+	fn connected_wildcard_uses_selected_ipv6_source() {
+		let local = IpEndpoint::new(Ipv6Address::UNSPECIFIED.into(), 1234);
+		let source = Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1);
+		let peer = IpEndpoint::new(
+			Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 2).into(),
+			4321,
+		);
+		let name = socket_name(local, Some(peer), |dst| {
+			assert_eq!(dst, peer.addr);
+			Some(source.into())
+		});
+		assert_eq!(name, IpEndpoint::new(source.into(), local.port));
+	}
+
+	#[test]
+	fn connected_wildcard_keeps_ipv6_wildcard_for_unassigned_source() {
+		let local = IpEndpoint::new(Ipv6Address::UNSPECIFIED.into(), 1234);
+		let selected = Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1).into();
+		let assigned = Ipv6Address::LOCALHOST.into();
+		let peer = IpEndpoint::new(
+			Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 2).into(),
+			4321,
+		);
+		let name = socket_name(local, Some(peer), |_| {
+			configured_source_address([assigned], selected)
+		});
+		assert_eq!(name, local);
+	}
+
+	#[test]
+	fn other_bindings_do_not_consult_the_interface() {
+		let wildcard = IpEndpoint::new(Ipv4Address::UNSPECIFIED.into(), 1234);
+		let bound = IpEndpoint::new(Ipv4Address::new(192, 0, 2, 1).into(), 1234);
+		let peer = IpEndpoint::new(Ipv4Address::new(192, 0, 2, 2).into(), 4321);
+		let v6 = IpEndpoint::new(Ipv6Address::UNSPECIFIED.into(), 1234);
+		let bound6 = IpEndpoint::new(Ipv6Address::LOCALHOST.into(), 1234);
+		let peer6 = IpEndpoint::new(Ipv6Address::LOCALHOST.into(), 4321);
+		let unspecified_peer6 = IpEndpoint::new(Ipv6Address::UNSPECIFIED.into(), 4321);
+		for (local, remote) in [
+			(wildcard, None),
+			(wildcard, Some(wildcard)),
+			(bound, Some(peer)),
+			(bound6, Some(peer6)),
+			(v6, Some(peer)),
+			(wildcard, Some(peer6)),
+			(v6, Some(unspecified_peer6)),
+		] {
+			assert_eq!(socket_name(local, remote, |_| unreachable!()), local);
+		}
 	}
 }
