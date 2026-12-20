@@ -117,6 +117,7 @@ unsafe fn enter_kernel(
 
 	unsafe {
 		asm!(
+			"fence.i",
 			"mv sp, {stack}",
 			"jr {entry}",
 			entry = in(reg) entry,
