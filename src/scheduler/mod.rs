@@ -791,11 +791,17 @@ impl PerCoreScheduler {
 		};
 
 		let mut new_task = None;
+		#[cfg(feature = "preemptive")]
+		let mut preempted = false;
 
 		if status == TaskStatus::Running {
 			// A task is currently running.
 			// Check if a task with a equal or higher priority is available.
 			if let Some(task) = self.ready_queue.pop_with_prio(prio) {
+				#[cfg(feature = "preemptive")]
+				{
+					preempted = task.borrow().prio > prio;
+				}
 				new_task = Some(task);
 			}
 		} else {
@@ -825,6 +831,19 @@ impl PerCoreScheduler {
 		if status == TaskStatus::Running {
 			// Mark the running task as ready again and add it back to the queue.
 			self.current_task.borrow_mut().status = TaskStatus::Ready;
+			// A task preempted by a task with a higher priority keeps its place in
+			// the queue and the rest of its time slice.
+			#[cfg(feature = "preemptive")]
+			if preempted
+				&& let Some(left) =
+					timer_interrupts::time_left(timer_interrupts::Source::Preemption)
+			{
+				self.current_task.borrow_mut().slice_left = Some(left);
+				self.ready_queue.push_front(self.current_task.clone());
+			} else {
+				self.ready_queue.push(self.current_task.clone());
+			}
+			#[cfg(not(feature = "preemptive"))]
 			self.ready_queue.push(self.current_task.clone());
 		}
 
@@ -846,11 +865,17 @@ impl PerCoreScheduler {
 		// Preemptive round-robin: arm a one-shot time-slice timer for the task we
 		// are about to run, but only while other tasks are ready — with no
 		// contention the system stays tickless. When the slice expires, the timer
-		// interrupt's `reschedule()` switches to the next ready task.
+		// interrupt's `reschedule()` switches to the next ready task. The new slice
+		// replaces what is left of the previous one, except that a preempted task
+		// gets the rest of its own slice back.
 		#[cfg(feature = "preemptive")]
-		if !self.ready_queue.is_empty() {
-			let deadline = processor::get_timer_ticks() + PREEMPTION_SLICE_US;
-			timer_interrupts::create_timer_abs(timer_interrupts::Source::Preemption, deadline);
+		{
+			let slice_left = task.borrow_mut().slice_left.take();
+			if !self.ready_queue.is_empty() {
+				let deadline =
+					processor::get_timer_ticks() + slice_left.unwrap_or(PREEMPTION_SLICE_US);
+				timer_interrupts::set_timer_abs(timer_interrupts::Source::Preemption, deadline);
+			}
 		}
 
 		// Tell the scheduler about the new task.

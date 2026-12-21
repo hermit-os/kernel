@@ -234,6 +234,15 @@ impl PriorityTaskQueue {
 		queue.push_back(task);
 	}
 
+	/// Add a task by its priority to the front of the queue
+	#[cfg(feature = "preemptive")]
+	pub fn push_front(&mut self, task: Rc<RefCell<Task>>) {
+		let i = task.borrow().prio.into() as usize;
+
+		self.prio_bitmap |= (1 << i) as u64;
+		self.queues[i].push_front(task);
+	}
+
 	fn pop_from_queue(&mut self, queue_index: usize) -> Option<Rc<RefCell<Task>>> {
 		let task = self.queues[queue_index].pop_front();
 		if self.queues[queue_index].is_empty() {
@@ -350,6 +359,9 @@ pub(crate) struct Task {
 	/// Task Thread-Local-Storage (TLS)
 	#[cfg(not(feature = "common-os"))]
 	pub tls: Option<Tls>,
+	/// Rest of the time slice of a task that a task with a higher priority preempted
+	#[cfg(feature = "preemptive")]
+	pub slice_left: Option<u64>,
 	// Physical address of the 1st level page table
 	#[cfg(all(target_arch = "x86_64", feature = "common-os"))]
 	pub root_page_table: usize,
@@ -383,6 +395,8 @@ impl Task {
 			object_map,
 			#[cfg(not(feature = "common-os"))]
 			tls: None,
+			#[cfg(feature = "preemptive")]
+			slice_left: None,
 			#[cfg(all(target_arch = "x86_64", feature = "common-os"))]
 			root_page_table: crate::arch::mm::paging::create_new_root_page_table(),
 		}
@@ -431,6 +445,8 @@ impl Task {
 			object_map: OBJECT_MAP.get().unwrap().clone(),
 			#[cfg(not(feature = "common-os"))]
 			tls,
+			#[cfg(feature = "preemptive")]
+			slice_left: None,
 			#[cfg(all(target_arch = "x86_64", feature = "common-os"))]
 			root_page_table: *crate::scheduler::BOOT_ROOT_PAGE_TABLE.get().unwrap(),
 		}
