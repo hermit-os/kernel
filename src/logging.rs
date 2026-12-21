@@ -16,6 +16,7 @@ pub static KERNEL_LOGGER: KernelLogger = KernelLogger::new();
 /// Data structure to filter kernel messages
 pub struct KernelLogger {
 	time: AtomicBool,
+	early_filter: OnceCell<env_filter::Filter>,
 	filter: OnceCell<env_filter::Filter>,
 }
 
@@ -23,6 +24,7 @@ impl KernelLogger {
 	pub const fn new() -> Self {
 		Self {
 			time: AtomicBool::new(false),
+			early_filter: OnceCell::new(),
 			filter: OnceCell::new(),
 		}
 	}
@@ -38,11 +40,15 @@ impl KernelLogger {
 	pub fn set_time(&self, time: bool) {
 		self.time.store(time, Ordering::Relaxed);
 	}
+
+	fn filter(&self) -> &env_filter::Filter {
+		self.filter.get().or(self.early_filter.get()).unwrap()
+	}
 }
 
 impl log::Log for KernelLogger {
 	fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-		self.filter.get().unwrap().enabled(metadata)
+		self.filter().enabled(metadata)
 	}
 
 	fn flush(&self) {
@@ -50,7 +56,7 @@ impl log::Log for KernelLogger {
 	}
 
 	fn log(&self, record: &Record<'_>) {
-		if !self.filter.get().unwrap().matches(record) {
+		if !self.filter().matches(record) {
 			return;
 		}
 
@@ -123,20 +129,52 @@ fn no_color() -> bool {
 	env::early_var("NO_COLOR").is_some_and(|val| !val.is_empty())
 }
 
-pub unsafe fn init() {
-	let filter = env::early_var("HERMIT_LOG_LEVEL_FILTER").unwrap_or(String::from("info"));
-
+fn build_filter(spec: &str, print_errors: bool) -> env_filter::Filter {
 	let mut builder = Builder::new();
 	// The default. It may get overwritten by the parsed filter if it has a global level.
 	builder.filter_level(LevelFilter::Info);
-	if let Err(err) = builder.try_parse(&filter) {
+	if let Err(err) = builder.try_parse(spec)
+		&& print_errors
+	{
 		println!("{err}");
 	}
-	let filter = builder.build();
+	builder.build()
+}
+
+/// Installs the logger.
+///
+/// Compiling a `/pattern` in `HERMIT_LOG_LEVEL_FILTER` may need more memory
+/// than the initial heap has, so only the directives before it are applied
+/// here. [`init_pattern`] applies the whole filter once the real heap exists.
+pub unsafe fn init() {
+	let spec = env::early_var("HERMIT_LOG_LEVEL_FILTER").unwrap_or(String::from("info"));
+
+	let filter = match spec.split_once('/') {
+		// Errors are reported by `init_pattern`.
+		Some((directives, _pattern)) => build_filter(directives, false),
+		None => build_filter(&spec, true),
+	};
+
+	log::set_max_level(filter.filter());
+	KERNEL_LOGGER.early_filter.set(filter).unwrap();
+	log::set_logger(&KERNEL_LOGGER).expect("Can't initialize logger");
+}
+
+/// Applies the whole `HERMIT_LOG_LEVEL_FILTER`, including its `/pattern`.
+///
+/// Must be called after the heap is initialized.
+pub fn init_pattern() {
+	let Some(spec) = env::early_var("HERMIT_LOG_LEVEL_FILTER") else {
+		return;
+	};
+	if !spec.contains('/') {
+		return;
+	}
+
+	let filter = build_filter(&spec, true);
 
 	log::set_max_level(filter.filter());
 	KERNEL_LOGGER.filter.set(filter).unwrap();
-	log::set_logger(&KERNEL_LOGGER).expect("Can't initialize logger");
 }
 
 #[cfg_attr(target_arch = "riscv64", allow(unused_macros))]
