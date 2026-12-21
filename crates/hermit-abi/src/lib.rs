@@ -76,6 +76,15 @@ pub struct timespec {
 	pub tv_nsec: i32,
 }
 
+/// Value of `tv_nsec` in [`futimens`] to set the time to the current time
+pub const UTIME_NOW: i32 = (1 << 30) - 1;
+/// Value of `tv_nsec` in [`futimens`] to keep the time unchanged
+pub const UTIME_OMIT: i32 = (1 << 30) - 2;
+/// Value of `dirfd` to resolve relative paths against the working directory
+pub const AT_FDCWD: i32 = -100;
+/// Flag of [`utimensat`] to not follow a symbolic link
+pub const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct timeval {
@@ -574,6 +583,10 @@ extern "C" {
 	#[link_name = "sys_unlink"]
 	pub fn unlink(name: *const c_char) -> i32;
 
+	/// rename the file or directory `old` to `new`
+	#[link_name = "sys_rename"]
+	pub fn rename(old: *const c_char, new: *const c_char) -> i32;
+
 	/// remove directory it refers to `name`
 	#[link_name = "sys_rmdir"]
 	pub fn rmdir(name: *const c_char) -> i32;
@@ -589,6 +602,16 @@ extern "C" {
 	/// fstat
 	#[link_name = "sys_fstat"]
 	pub fn fstat(fd: i32, stat: *mut stat) -> i32;
+
+	/// set the access (`times[0]`) and modification time (`times[1]`) of `fd`;
+	/// a null `times` sets both to the current time
+	#[link_name = "sys_futimens"]
+	pub fn futimens(fd: i32, times: *const timespec) -> i32;
+
+	/// like [`futimens`], but for `path`; relative paths require `dirfd == AT_FDCWD`,
+	/// and symbolic links require `AT_SYMLINK_NOFOLLOW`
+	#[link_name = "sys_utimensat"]
+	pub fn utimensat(dirfd: i32, path: *const c_char, times: *const timespec, flags: i32) -> i32;
 
 	/// Returns an estimate of the default amount of parallelism
 	/// a program should use. This number often corresponds to the
