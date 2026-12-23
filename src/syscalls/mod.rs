@@ -27,6 +27,7 @@ use crate::fd::{
 	PollFd, RawFd, dup_object, dup_object2, get_object, isatty, remove_object,
 };
 use crate::fs::{self, FileAttr, SeekWhence};
+use crate::time::timespec;
 use crate::{env, init_buf};
 
 #[cfg(all(target_os = "none", not(feature = "common-os")))]
@@ -119,6 +120,73 @@ pub(crate) fn shutdown(arg: i32) -> ! {
 	panic_println!("exit status {arg}");
 
 	crate::arch::kernel::processor::shutdown(arg)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_rename(old: *const c_char, new: *const c_char) -> i32 {
+	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
+	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+
+	fs::rename(old, new).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_link(old: *const c_char, new: *const c_char) -> i32 {
+	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
+	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+
+	fs::link(old, new).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_symlink(target: *const c_char, path: *const c_char) -> i32 {
+	let target = unsafe { CStr::from_ptr(target) }.to_str().unwrap();
+	let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
+
+	fs::symlink(target, path).map_or_else(|e| -i32::from(e), |()| 0)
+}
+
+/// Copies the target of the symbolic link `path` into `buf` without a
+/// terminating null byte and returns its length, truncated to `len`.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_readlink(path: *const c_char, buf: *mut u8, len: usize) -> isize {
+	let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
+
+	match fs::readlink(path) {
+		Ok(target) => {
+			let len = target.len().min(len);
+			unsafe {
+				buf.copy_from_nonoverlapping(target.as_ptr(), len);
+			}
+			len.try_into().unwrap()
+		}
+		Err(e) => isize::try_from(-i32::from(e)).unwrap(),
+	}
+}
+
+/// Sets the access (`times[0]`) and modification time (`times[1]`) of `fd`.
+/// If `times` is null, both are set to the current time.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_futimens(_fd: RawFd, _times: *const timespec) -> i32 {
+	-i32::from(Errno::Nosys)
+}
+
+/// Like `sys_futimens`, but for `path`. Only `AT_FDCWD` is supported as
+/// `dirfd` for relative paths.
+#[hermit_macro::system(errno)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sys_utimensat(
+	_dirfd: RawFd,
+	_path: *const c_char,
+	_times: *const timespec,
+	_flags: i32,
+) -> i32 {
+	-i32::from(Errno::Nosys)
 }
 
 #[hermit_macro::system(errno)]

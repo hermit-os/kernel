@@ -498,6 +498,26 @@ pub fn truncate(name: &str, size: usize) -> io::Result<()> {
 	})
 }
 
+/// Renames a file or directory, replacing `new` if it exists.
+pub fn rename(_old: &str, _new: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Creates the hard link `new` to the file `old`.
+pub fn link(_old: &str, _new: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Creates the symbolic link `path`, which points to `target`.
+pub fn symlink(_target: &str, _path: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Returns the target of the symbolic link `path`.
+pub fn readlink(_path: &str) -> io::Result<String> {
+	Err(Errno::Nosys)
+}
+
 pub fn open(name: &str, flags: OpenOption, mode: AccessPermission) -> io::Result<RawFd> {
 	// mode is 0x777 (0b0111_0111_0111), when flags | O_CREAT, else 0
 	// flags is bitmask of O_DEC_* defined above.
