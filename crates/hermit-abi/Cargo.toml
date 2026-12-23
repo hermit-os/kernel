@@ -1,6 +1,6 @@
 [package]
 name = "hermit-abi"
-version = "0.5.3"
+version = "0.6.0"
 license = "MIT OR Apache-2.0"
 edition = "2021"
 description = "Hermit system calls definitions."

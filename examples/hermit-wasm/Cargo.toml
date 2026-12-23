@@ -33,6 +33,6 @@ zerocopy = { version = "0.8", default-features = false, features = ["alloc", "de
 
 [target.'cfg(target_os = "hermit")'.dependencies]
 hermit = { path = "../../crates/hermit", default-features = false, features = ["fsgsbase", "mmap"] }
-hermit-abi = { version = "=0.5", path = "../../crates/hermit-abi", default-features = false }
+hermit-abi = { version = "=0.6", path = "../../crates/hermit-abi", default-features = false }
 
 [lints]
