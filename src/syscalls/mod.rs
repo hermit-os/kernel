@@ -358,27 +358,30 @@ pub unsafe extern "C" fn sys_umask(umask: u32) -> u32 {
 pub unsafe extern "C" fn sys_faccessat(
 	dirfd: RawFd,
 	name: *const c_char,
-	_mode: i32,
+	mode: i32,
 	flags: i32,
 ) -> i32 {
-	let Some(access_option) = AccessOption::from_bits(flags) else {
+	const AT_FDCWD: i32 = -100;
+	const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+	const AT_EACCESS: i32 = 0x200;
+
+	let Some(access_option) = AccessOption::from_bits(mode) else {
 		return -i32::from(Errno::Inval);
 	};
+
+	if flags & !(AT_SYMLINK_NOFOLLOW | AT_EACCESS) != 0 {
+		return -i32::from(Errno::Inval);
+	}
 
 	let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
 		return -i32::from(Errno::Inval);
 	};
 
-	const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
-	const AT_FDCWD: i32 = -100;
-
 	let stat = if name.starts_with("/") || dirfd == AT_FDCWD {
-		let no_follow: bool = (flags & AT_SYMLINK_NOFOLLOW) != 0;
-
-		if no_follow {
-			fs::read_stat(name)
-		} else {
+		if flags & AT_SYMLINK_NOFOLLOW != 0 {
 			fs::read_lstat(name)
+		} else {
+			fs::read_stat(name)
 		}
 	} else {
 		warn!("faccessat with directory relative to fd is not implemented!");
