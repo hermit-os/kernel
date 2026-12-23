@@ -251,6 +251,13 @@ impl ObjectInterface for RamFileInterface {
 		}
 
 		let mut guard = self.inner.write().await;
+		if let Some(additional) = size.checked_sub(guard.data.len()) {
+			// Fail instead of aborting the kernel if the new size cannot be allocated.
+			guard
+				.data
+				.try_reserve_exact(additional)
+				.map_err(|_| Errno::Nospc)?;
+		}
 		guard.data.resize(size, 0);
 		guard.attr.st_size = size as i64;
 		Ok(())
