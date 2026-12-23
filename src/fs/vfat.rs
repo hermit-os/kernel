@@ -585,6 +585,15 @@ fn file_attr(size: u64, kind: NodeKind) -> FileAttr {
 	}
 }
 
+/// Builds the `FileAttr` of `entry`, which is sufficient to check a rename.
+fn entry_kind_attr(entry: &FileEntry) -> FileAttr {
+	if entry.is_directory() {
+		file_attr(0, NodeKind::Directory)
+	} else {
+		file_attr(entry.len(), NodeKind::File)
+	}
+}
+
 /// Lists the entries of the directory at `path`, relative to the FAT root.
 async fn readdir_at(
 	volume: &FatVolume<FatStream>,
@@ -716,6 +725,56 @@ impl VfsNode for VfatDirectory {
 
 				modified();
 				volume.delete(&entry).await.map_err(map_err)
+			},
+			None,
+		)
+	}
+
+	fn traverse_rename(&self, old: &str, new: &str) -> io::Result<()> {
+		let old_full = join(&self.prefix, old);
+		let new_full = join(&self.prefix, new);
+		let name = new_full.rsplit('/').next().unwrap_or_default().to_string();
+
+		block_on(
+			async {
+				let volume = volume().await?;
+
+				let source = resolve(&volume, &old_full)
+					.await?
+					.1
+					.ok_or(if is_root(&old_full) {
+						Errno::Busy
+					} else {
+						Errno::Noent
+					})?;
+				if is_root(&new_full) && old_full != new_full {
+					return Err(Errno::Busy);
+				}
+
+				let (parent, target) = resolve(&volume, &new_full).await?;
+				// FAT names are case-insensitive, so the target may be the source itself.
+				let target = target.filter(|_| !old_full.eq_ignore_ascii_case(&new_full));
+				// Deleting a non-empty directory below fails with `ENOTEMPTY`.
+				if !fs::check_rename(
+					old,
+					new,
+					&entry_kind_attr(&source),
+					target.as_ref().map(entry_kind_attr).as_ref(),
+					|| Ok(true),
+				)? {
+					return Ok(());
+				}
+				if let Some(target) = target {
+					modified();
+					volume.delete(&target).await.map_err(map_err)?;
+				}
+
+				modified();
+				volume
+					.rename(&source, &parent, &name)
+					.await
+					.map_err(map_err)?;
+				Ok(())
 			},
 			None,
 		)
