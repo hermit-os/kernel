@@ -295,7 +295,7 @@ impl VfsNode for RomFile {
 
 	fn traverse_lstat(&self, path: &str) -> io::Result<FileAttr> {
 		if !path.is_empty() {
-			return Err(Errno::Badf);
+			return Err(Errno::Notdir);
 		}
 
 		self.get_file_attributes()
@@ -303,7 +303,7 @@ impl VfsNode for RomFile {
 
 	fn traverse_stat(&self, path: &str) -> io::Result<FileAttr> {
 		if !path.is_empty() {
-			return Err(Errno::Badf);
+			return Err(Errno::Notdir);
 		}
 
 		self.get_file_attributes()
@@ -363,7 +363,7 @@ impl VfsNode for RamFile {
 
 	fn traverse_lstat(&self, path: &str) -> io::Result<FileAttr> {
 		if !path.is_empty() {
-			return Err(Errno::Badf);
+			return Err(Errno::Notdir);
 		}
 
 		self.get_file_attributes()
@@ -371,7 +371,7 @@ impl VfsNode for RamFile {
 
 	fn traverse_stat(&self, path: &str) -> io::Result<FileAttr> {
 		if !path.is_empty() {
-			return Err(Errno::Badf);
+			return Err(Errno::Notdir);
 		}
 
 		self.get_file_attributes()
@@ -617,7 +617,7 @@ impl VfsNode for MemDirectory {
 				}
 
 				if !rest.is_empty() {
-					return Err(Errno::Badf);
+					return Err(Errno::Noent);
 				}
 
 				self.inner
@@ -637,7 +637,7 @@ impl VfsNode for MemDirectory {
 
 				if !rest.is_empty() {
 					let inner = &*self.inner.read().await;
-					let directory = inner.get(component).ok_or(Errno::Badf)?;
+					let directory = inner.get(component).ok_or(Errno::Noent)?;
 					return directory.traverse_rmdir(rest);
 				}
 
@@ -666,7 +666,7 @@ impl VfsNode for MemDirectory {
 
 				if !rest.is_empty() {
 					let inner = self.inner.read().await;
-					let directory = inner.get(component).ok_or(Errno::Badf)?;
+					let directory = inner.get(component).ok_or(Errno::Noent)?;
 					return directory.traverse_unlink(rest);
 				}
 
@@ -689,13 +689,13 @@ impl VfsNode for MemDirectory {
 			async {
 				if let Some((component, rest)) = path.split_once("/") {
 					let inner = self.inner.read().await;
-					let directory = inner.get(component).ok_or(Errno::Badf)?;
+					let directory = inner.get(component).ok_or(Errno::Noent)?;
 					return directory.traverse_readdir(rest);
 				};
 
 				if !path.is_empty() {
 					let inner = self.inner.read().await;
-					let directory = inner.get(path).ok_or(Errno::Badf)?;
+					let directory = inner.get(path).ok_or(Errno::Noent)?;
 					return directory.traverse_readdir("");
 				}
 
@@ -715,7 +715,7 @@ impl VfsNode for MemDirectory {
 			async {
 				let (component, rest) = path.split_once("/").unwrap_or((path, ""));
 				let inner = self.inner.read().await;
-				let node = inner.get(component).ok_or(Errno::Badf)?;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
 
 				if !rest.is_empty() {
 					if node.get_kind() == NodeKind::File {
@@ -736,7 +736,7 @@ impl VfsNode for MemDirectory {
 			async {
 				let (component, rest) = path.split_once("/").unwrap_or((path, ""));
 				let inner = self.inner.read().await;
-				let node = inner.get(component).ok_or(Errno::Badf)?;
+				let node = inner.get(component).ok_or(Errno::Noent)?;
 
 				if !rest.is_empty() {
 					if node.get_kind() == NodeKind::File {
@@ -766,7 +766,7 @@ impl VfsNode for MemDirectory {
 				}
 
 				if !rest.is_empty() {
-					return Err(Errno::Badf);
+					return Err(Errno::Noent);
 				}
 
 				self.inner.write().await.insert(component.to_owned(), obj);
@@ -875,5 +875,30 @@ mod tests {
 	fn rmdir_missing_fails() {
 		let root = root();
 		assert_eq!(root.traverse_rmdir("a"), Err(Errno::Noent));
+	}
+
+	#[test]
+	fn missing_path_returns_noent() {
+		let root = root();
+		assert!(root.traverse_mkdir("a", MODE).is_ok());
+
+		assert_eq!(root.traverse_stat("b").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_lstat("b").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_stat("a/b").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_stat("b/c").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_readdir("b").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_readdir("b/c").err(), Some(Errno::Noent));
+		assert_eq!(root.traverse_mkdir("b/c", MODE), Err(Errno::Noent));
+		assert_eq!(root.traverse_rmdir("b/c"), Err(Errno::Noent));
+		assert_eq!(root.traverse_unlink("b/c"), Err(Errno::Noent));
+	}
+
+	#[test]
+	fn path_through_file_returns_notdir() {
+		let root = root();
+		assert!(root.traverse_create_file("f", &[], MODE).is_ok());
+
+		assert_eq!(root.traverse_stat("f/x").err(), Some(Errno::Notdir));
+		assert_eq!(root.traverse_lstat("f/x").err(), Some(Errno::Notdir));
 	}
 }

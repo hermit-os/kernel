@@ -490,9 +490,7 @@ where
 pub fn truncate(name: &str, size: usize) -> io::Result<()> {
 	with_relative_filename(name, |name| {
 		let fs = FILESYSTEM.get().ok_or(Errno::Inval)?;
-		let file = fs
-			.open(name, OpenOption::O_WRONLY, AccessPermission::empty())
-			.map_err(|_| Errno::Badf)?;
+		let file = fs.open(name, OpenOption::O_WRONLY, AccessPermission::empty())?;
 
 		block_on(async { file.read().await.truncate(size).await }, None)
 	})
