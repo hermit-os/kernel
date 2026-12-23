@@ -490,12 +490,30 @@ where
 pub fn truncate(name: &str, size: usize) -> io::Result<()> {
 	with_relative_filename(name, |name| {
 		let fs = FILESYSTEM.get().ok_or(Errno::Inval)?;
-		let file = fs
-			.open(name, OpenOption::O_WRONLY, AccessPermission::empty())
-			.map_err(|_| Errno::Badf)?;
+		let file = fs.open(name, OpenOption::O_WRONLY, AccessPermission::empty())?;
 
 		block_on(async { file.read().await.truncate(size).await }, None)
 	})
+}
+
+/// Renames a file or directory, replacing `new` if it exists.
+pub fn rename(_old: &str, _new: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Creates the hard link `new` to the file `old`.
+pub fn link(_old: &str, _new: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Creates the symbolic link `path`, which points to `target`.
+pub fn symlink(_target: &str, _path: &str) -> io::Result<()> {
+	Err(Errno::Nosys)
+}
+
+/// Returns the target of the symbolic link `path`.
+pub fn readlink(_path: &str) -> io::Result<String> {
+	Err(Errno::Nosys)
 }
 
 pub fn open(name: &str, flags: OpenOption, mode: AccessPermission) -> io::Result<RawFd> {

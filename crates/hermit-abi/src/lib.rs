@@ -61,8 +61,8 @@ pub const F_SETFL: i32 = 4;
 pub const FD_CLOEXEC: i32 = 1;
 
 /// returns true if file descriptor `fd` is a tty
-pub fn isatty(_fd: c_int) -> bool {
-	false
+pub fn isatty(fd: c_int) -> bool {
+	unsafe { sys_isatty(fd) == 1 }
 }
 
 /// `timespec` is used by `clock_gettime` to retrieve the
@@ -75,6 +75,24 @@ pub struct timespec {
 	/// nanoseconds
 	pub tv_nsec: i32,
 }
+
+/// Value of `tv_nsec` in [`futimens`] to set the time to the current time
+pub const UTIME_NOW: i32 = (1 << 30) - 1;
+/// Value of `tv_nsec` in [`futimens`] to keep the time unchanged
+pub const UTIME_OMIT: i32 = (1 << 30) - 2;
+/// Value of `dirfd` to resolve relative paths against the working directory
+pub const AT_FDCWD: i32 = -100;
+/// Flag of [`utimensat`] to not follow a symbolic link
+pub const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+
+/// Mode of [`access`] to test for existence
+pub const F_OK: i32 = 0;
+/// Mode of [`access`] to test for execute permission
+pub const X_OK: i32 = 1;
+/// Mode of [`access`] to test for write permission
+pub const W_OK: i32 = 2;
+/// Mode of [`access`] to test for read permission
+pub const R_OK: i32 = 4;
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -574,6 +592,23 @@ extern "C" {
 	#[link_name = "sys_unlink"]
 	pub fn unlink(name: *const c_char) -> i32;
 
+	/// create the symbolic link `path`, which points to `target`
+	#[link_name = "sys_symlink"]
+	pub fn symlink(target: *const c_char, path: *const c_char) -> i32;
+
+	/// copy the target of the symbolic link `path` into `buf`, without a
+	/// terminating null byte, and return its length, truncated to `len`
+	#[link_name = "sys_readlink"]
+	pub fn readlink(path: *const c_char, buf: *mut u8, len: usize) -> isize;
+
+	/// create the hard link `new` to the file `old`
+	#[link_name = "sys_link"]
+	pub fn link(old: *const c_char, new: *const c_char) -> i32;
+
+	/// rename the file or directory `old` to `new`
+	#[link_name = "sys_rename"]
+	pub fn rename(old: *const c_char, new: *const c_char) -> i32;
+
 	/// remove directory it refers to `name`
 	#[link_name = "sys_rmdir"]
 	pub fn rmdir(name: *const c_char) -> i32;
@@ -589,6 +624,49 @@ extern "C" {
 	/// fstat
 	#[link_name = "sys_fstat"]
 	pub fn fstat(fd: i32, stat: *mut stat) -> i32;
+
+	/// set the access (`times[0]`) and modification time (`times[1]`) of `fd`;
+	/// a null `times` sets both to the current time
+	#[link_name = "sys_futimens"]
+	pub fn futimens(fd: i32, times: *const timespec) -> i32;
+
+	/// like [`futimens`], but for `path`; relative paths require `dirfd == AT_FDCWD`
+	#[link_name = "sys_utimensat"]
+	pub fn utimensat(dirfd: i32, path: *const c_char, times: *const timespec, flags: i32) -> i32;
+
+	/// copy the absolute path of the working directory into `buf` and return `buf`,
+	/// or a null pointer on error
+	#[link_name = "sys_getcwd"]
+	pub fn getcwd(buf: *mut c_char, size: usize) -> *const c_char;
+
+	/// change the working directory to `path`
+	#[link_name = "sys_chdir"]
+	pub fn chdir(path: *const c_char) -> i32;
+
+	/// change the working directory to the directory `fd`
+	#[link_name = "sys_fchdir"]
+	pub fn fchdir(fd: i32) -> i32;
+
+	/// change the permissions of the file `fd` to `mode`
+	#[link_name = "sys_fchmod"]
+	pub fn fchmod(fd: i32, mode: u32) -> i32;
+
+	/// set the file mode creation mask and return the previous one
+	#[link_name = "sys_umask"]
+	pub fn umask(mask: u32) -> u32;
+
+	/// check whether `path` is accessible with `mode` ([`F_OK`] or a combination
+	/// of [`R_OK`], [`W_OK`] and [`X_OK`])
+	#[link_name = "sys_access"]
+	pub fn access(path: *const c_char, mode: i32) -> i32;
+
+	/// like [`access`], but relative paths require `dirfd == AT_FDCWD`
+	#[link_name = "sys_faccessat"]
+	pub fn faccessat(dirfd: i32, path: *const c_char, mode: i32, flags: i32) -> i32;
+
+	/// return 1 if `fd` refers to a terminal, 0 if not and a negative error code otherwise
+	#[link_name = "sys_isatty"]
+	fn sys_isatty(fd: i32) -> i32;
 
 	/// Returns an estimate of the default amount of parallelism
 	/// a program should use. This number often corresponds to the
@@ -620,10 +698,6 @@ extern "C" {
 	#[link_name = "sys_dealloc"]
 	pub fn dealloc(ptr: *mut u8, size: usize, align: usize);
 
-	/// initialize the network stack
-	#[link_name = "sys_network_init"]
-	pub fn network_init() -> i32;
-
 	/// Add current task to the queue of blocked tasks. After calling `block_current_task`,
 	/// call `yield_now` to switch to another task.
 	#[link_name = "sys_block_current_task"]
@@ -637,7 +711,7 @@ extern "C" {
 	pub fn block_current_task_with_timeout(timeout: u64);
 
 	/// Wakeup task with the thread id `tid`
-	#[link_name = "sys_wakeup_taskt"]
+	#[link_name = "sys_wakeup_task"]
 	pub fn wakeup_task(tid: Tid);
 
 	/// The system call `getaddrbyname` determine the network host entry.

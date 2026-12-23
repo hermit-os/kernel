@@ -1220,7 +1220,7 @@ name = "dns"
 version = "0.0.0"
 dependencies = [
  "hermit",
- "hermit-abi 0.5.3",
+ "hermit-abi 0.6.0",
 ]
 
 [[package]]
@@ -1898,16 +1898,16 @@ checksum = "fbf6a919d6cf397374f7dfeeea91d974c7c0a7221d0d0f4f20d859d329e53fcc"
 [[package]]
 name = "hermit-abi"
 version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
+name = "hermit-abi"
+version = "0.6.0"
 dependencies = [
  "rustc-std-workspace-alloc",
  "rustc-std-workspace-core",
 ]
-
-[[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hermit-entry"
@@ -2033,7 +2033,7 @@ dependencies = [
  "clap",
  "env_logger",
  "hermit",
- "hermit-abi 0.5.3",
+ "hermit-abi 0.6.0",
  "libc",
  "log",
  "wasip1",
@@ -2414,7 +2414,7 @@ name = "loopback"
 version = "0.0.0"
 dependencies = [
  "hermit",
- "hermit-abi 0.5.3",
+ "hermit-abi 0.6.0",
  "socket2",
 ]
 
@@ -2682,7 +2682,7 @@ version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
- "hermit-abi 0.5.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hermit-abi 0.5.3",
  "libc",
 ]
 
@@ -3045,7 +3045,7 @@ checksum = "5d0e4f59085d47d8241c88ead0f274e8a0cb551f3625263c05eb8dd897c34218"
 dependencies = [
  "cfg-if",
  "concurrent-queue",
- "hermit-abi 0.5.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hermit-abi 0.5.3",
  "pin-project-lite",
  "rustix",
  "windows-sys 0.61.2",
@@ -3833,7 +3833,7 @@ name = "socket2"
 version = "0.5.9"
 source = "git+https://github.com/hermit-os/socket2.git?branch=v0.5.x#2bb3d15b3cf7b3ec7a89852e1605f4a987e00d03"
 dependencies = [
- "hermit-abi 0.5.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hermit-abi 0.5.3",
  "libc",
  "windows-sys 0.52.0",
 ]
@@ -4127,7 +4127,7 @@ source = "git+https://github.com/hermit-os/tokio.git?branch=v%2Ftokio-1.45.0#0e8
 dependencies = [
  "backtrace",
  "bytes",
- "hermit-abi 0.5.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hermit-abi 0.5.3",
  "libc",
  "mio",
  "parking_lot",
@@ -4291,7 +4291,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce486c1c8e5506851de5f819968b80b22fce3cf1246c3a75bf52439448ba9d51"
 dependencies = [
  "aarch64",
- "hermit-abi 0.5.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hermit-abi 0.5.3",
  "memory_addresses 0.4.0",
  "num_enum",
  "x86_64",
@@ -4424,7 +4424,7 @@ name = "vsock"
 version = "0.1.0"
 dependencies = [
  "hermit",
- "hermit-abi 0.5.3",
+ "hermit-abi 0.6.0",
  "libc",
 ]
 
