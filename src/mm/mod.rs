@@ -158,6 +158,7 @@ pub(crate) fn init() {
 	);
 
 	lazy_heap::init(virt_addr, virt_size);
+	crate::logging::init_pattern();
 }
 
 pub(crate) fn print_information() {
