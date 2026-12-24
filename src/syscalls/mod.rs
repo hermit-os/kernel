@@ -10,6 +10,7 @@ use core::{mem, ptr, slice};
 
 use align_address::Align;
 use dirent_display::Dirent64Display;
+use smallvec::SmallVec;
 
 pub use self::entropy::*;
 pub use self::futex::*;
@@ -551,33 +552,16 @@ pub unsafe extern "C" fn sys_writev(fd: RawFd, iov: *const iovec, iovcnt: usize)
 		return (-i32::from(Errno::Inval)).try_into().unwrap();
 	}
 
-	let mut written_bytes: isize = 0;
-	let iovec_buffers = unsafe { slice::from_raw_parts(iov, iovcnt) };
+	let bufs = unsafe { slice::from_raw_parts(iov, iovcnt) }
+		.iter()
+		.filter(|iovec| iovec.iov_len > 0)
+		.map(|iovec| unsafe { slice::from_raw_parts(iovec.iov_base.cast_const(), iovec.iov_len) })
+		.collect::<SmallVec<[&[u8]; 8]>>();
 
-	for iovec_buf in iovec_buffers {
-		let buf = unsafe { slice::from_raw_parts(iovec_buf.iov_base, iovec_buf.iov_len) };
-
-		let len = fd::write(fd, buf).map_or_else(
-			|e| isize::try_from(-i32::from(e)).unwrap(),
-			|v| v.try_into().unwrap(),
-		);
-
-		if len < 0 {
-			return if written_bytes > 0 {
-				written_bytes
-			} else {
-				len
-			};
-		}
-
-		written_bytes += len;
-
-		if len < isize::try_from(iovec_buf.iov_len).unwrap() {
-			return written_bytes;
-		}
-	}
-
-	written_bytes
+	fd::write_vectored(fd, &bufs).map_or_else(
+		|e| isize::try_from(-i32::from(e)).unwrap(),
+		|v| v.try_into().unwrap(),
+	)
 }
 
 #[hermit_macro::system(errno)]

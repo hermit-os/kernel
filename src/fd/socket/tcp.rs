@@ -45,6 +45,27 @@ pub struct Socket {
 	keep_idle: AtomicU16,
 }
 
+/// Enqueues `bufs` without the first `skip` bytes and returns the number of enqueued bytes.
+///
+/// All buffers are enqueued before the network stack runs again, so that they can share a segment.
+fn send_from(socket: &mut tcp::Socket<'_>, bufs: &[&[u8]], mut skip: usize) -> io::Result<usize> {
+	let mut sent = 0;
+	for buf in bufs {
+		let Some(buf) = buf.get(skip..) else {
+			skip -= buf.len();
+			continue;
+		};
+		skip = 0;
+
+		let len = socket.send_slice(buf).map_err(|_| Errno::Io)?;
+		sent += len;
+		if len < buf.len() {
+			break;
+		}
+	}
+	Ok(sent)
+}
+
 impl Socket {
 	pub fn new(h: Handle, domain: Af) -> Self {
 		let mut handle = BTreeSet::new();
@@ -203,9 +224,14 @@ impl ObjectInterface for Socket {
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+		self.write_vectored(&[buf]).await
+	}
+
+	async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize> {
+		let len = bufs.iter().map(|buf| buf.len()).sum::<usize>();
 		let mut pos: usize = 0;
 
-		while pos < buf.len() {
+		while pos < len {
 			let n = future::poll_fn(|cx| {
 				self.with(|socket| {
 					match socket.state() {
@@ -216,7 +242,7 @@ impl ObjectInterface for Socket {
 						| tcp::State::TimeWait => Poll::Ready(Err(Errno::Io)),
 						_ => {
 							if socket.can_send() {
-								Poll::Ready(socket.send_slice(&buf[pos..]).map_err(|_| Errno::Io))
+								Poll::Ready(send_from(socket, bufs, pos))
 							} else if pos > 0 {
 								// we already send some data => return 0 as signal to stop the
 								// async write

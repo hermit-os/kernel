@@ -269,6 +269,11 @@ impl ObjectInterface for Socket {
 			.map(|(len, _)| len)
 	}
 
+	async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize> {
+		// All buffers belong to a single datagram.
+		self.write(&bufs.concat()).await
+	}
+
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
 		let endpoint = self.remote_endpoint.ok_or(Errno::Inval)?;
 

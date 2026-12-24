@@ -389,6 +389,27 @@ pub(crate) trait ObjectInterface: Sync + Send {
 		Err(Errno::Nosys)
 	}
 
+	/// Writes `bufs` in order as a single operation, like `write` does with the concatenated buffers.
+	///
+	/// The default implementation writes the buffers one after another. Sockets have to override it,
+	/// because every `write` may result in a separate packet.
+	async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize> {
+		let mut written = 0;
+		for buf in bufs.iter().filter(|buf| !buf.is_empty()) {
+			match self.write(buf).await {
+				Ok(len) => {
+					written += len;
+					if len < buf.len() {
+						break;
+					}
+				}
+				Err(_) if written > 0 => break,
+				Err(err) => return Err(err),
+			}
+		}
+		Ok(written)
+	}
+
 	/// `lseek` function repositions the offset of the file descriptor fildes
 	async fn lseek(&self, _offset: isize, _whence: SeekWhence) -> io::Result<isize> {
 		Err(Errno::Inval)
@@ -588,6 +609,16 @@ pub(crate) fn write(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
 pub(crate) fn truncate(fd: RawFd, length: usize) -> io::Result<()> {
 	let obj = get_object(fd)?;
 	block_on(async { obj.read().await.truncate(length).await }, None)
+}
+
+pub(crate) fn write_vectored(fd: RawFd, bufs: &[&[u8]]) -> io::Result<usize> {
+	let obj = get_object(fd)?;
+
+	if bufs.iter().all(|buf| buf.is_empty()) {
+		return Ok(0);
+	}
+
+	block_on(async { obj.read().await.write_vectored(bufs).await }, None)
 }
 
 async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {
