@@ -146,37 +146,53 @@ fn write_vectored(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
-/// `writev` on a UDP socket must send all buffers as a single datagram.
 #[cfg(target_os = "hermit")]
-fn writev_udp(addr: SocketAddr) -> io::Result<()> {
-	use hermit_abi::iovec;
+fn iovec(ptr: *const u8, len: usize) -> hermit_abi::iovec {
+	hermit_abi::iovec {
+		iov_base: ptr.cast_mut().cast(),
+		iov_len: len,
+	}
+}
 
+/// `writev` and `readv` on a UDP socket must transfer all buffers as a single datagram.
+#[cfg(target_os = "hermit")]
+fn vectored_udp(addr: SocketAddr) -> io::Result<()> {
 	let receiver = UdpSocket::bind(addr)?;
 	let sender = UdpSocket::bind(SocketAddr::new(addr.ip(), 0))?;
 	sender.connect(addr)?;
 
 	let (head, tail) = TO_SEND.split_at(5);
 	let iov = [
-		iovec {
-			iov_base: head.as_ptr().cast_mut().cast(),
-			iov_len: head.len(),
-		},
-		iovec {
-			iov_base: std::ptr::null_mut(),
-			iov_len: 0,
-		},
-		iovec {
-			iov_base: tail.as_ptr().cast_mut().cast(),
-			iov_len: tail.len(),
-		},
+		iovec(head.as_ptr(), head.len()),
+		iovec(std::ptr::null(), 0),
+		iovec(tail.as_ptr(), tail.len()),
 	];
-	let n = unsafe { hermit_abi::writev(sender.as_raw_fd(), iov.as_ptr(), iov.len()) };
-	assert_eq!(n, TO_SEND.len() as isize);
+	for _ in 0..2 {
+		let n = unsafe { hermit_abi::writev(sender.as_raw_fd(), iov.as_ptr(), iov.len()) };
+		assert_eq!(n, TO_SEND.len() as isize);
+	}
 
 	let mut buf = [0u8; 64];
 	let n = receiver.recv(&mut buf)?;
 	assert_eq!(&buf[..n], TO_SEND);
-	eprintln!("writev_udp on {addr}: ok");
+
+	// The second datagram is shorter than the buffers, so `readv` must not wait for another one.
+	let mut head = [0u8; 3];
+	let mut tail = [0u8; 64];
+	let iov = [
+		iovec(head.as_mut_ptr(), head.len()),
+		iovec(std::ptr::null(), 0),
+		iovec(tail.as_mut_ptr(), tail.len()),
+	];
+	let n = unsafe { hermit_abi::readv(receiver.as_raw_fd(), iov.as_ptr(), iov.len()) };
+	assert_eq!(n, TO_SEND.len() as isize);
+	assert_eq!(head, TO_SEND[..3]);
+	assert_eq!(tail[..TO_SEND.len() - 3], TO_SEND[3..]);
+
+	for f in [hermit_abi::readv, hermit_abi::writev] {
+		assert_eq!(unsafe { f(sender.as_raw_fd(), std::ptr::null(), 0) }, 0);
+	}
+	eprintln!("vectored_udp on {addr}: ok");
 	Ok(())
 }
 
@@ -449,7 +465,7 @@ fn main() -> io::Result<()> {
 	] {
 		write_vectored(addr)?;
 		#[cfg(target_os = "hermit")]
-		writev_udp(addr)?;
+		vectored_udp(addr)?;
 	}
 
 	Ok(())
