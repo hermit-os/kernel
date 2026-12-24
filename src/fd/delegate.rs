@@ -164,6 +164,7 @@ impl ObjectInterface for Fd {
 		} {
 			async fn poll(&self, event: PollEvent) -> io::Result<PollEvent>;
 			async fn read(&self, buf: &mut [u8]) -> io::Result<usize>;
+			async fn read_vectored(&self, bufs: &mut [&mut [u8]]) -> io::Result<usize>;
 			async fn write(&self, buf: &[u8]) -> io::Result<usize>;
 			async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize>;
 			async fn lseek(&self, offset: isize, whence: SeekWhence) -> io::Result<isize>;

@@ -45,6 +45,19 @@ pub struct Socket {
 	keep_idle: AtomicU16,
 }
 
+/// Fills `bufs` with the received data and returns the number of bytes.
+fn recv_into(socket: &mut tcp::Socket<'_>, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
+	let mut received = 0;
+	for buf in bufs {
+		// Without data, `recv_slice` reports an error if the peer has closed the connection.
+		if !socket.can_recv() {
+			break;
+		}
+		received += socket.recv_slice(buf).map_err(|_| Errno::Io)?;
+	}
+	Ok(received)
+}
+
 /// Enqueues `bufs` without the first `skip` bytes and returns the number of enqueued bytes.
 ///
 /// All buffers are enqueued before the network stack runs again, so that they can share a segment.
@@ -191,6 +204,10 @@ impl ObjectInterface for Socket {
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+		self.read_vectored(&mut [buf]).await
+	}
+
+	async fn read_vectored(&self, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
 		future::poll_fn(|cx| {
 			self.with(|socket| {
 				let state = socket.state();
@@ -199,7 +216,7 @@ impl ObjectInterface for Socket {
 					tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
 					_ => {
 						if socket.can_recv() {
-							Poll::Ready(socket.recv_slice(buf).map_err(|_| Errno::Io))
+							Poll::Ready(recv_into(socket, bufs))
 						} else if matches!(
 							state,
 							tcp::State::CloseWait
