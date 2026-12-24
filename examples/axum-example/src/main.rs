@@ -9,6 +9,7 @@ use axum::http::header::ACCEPT;
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 #[cfg(target_os = "hermit")]
@@ -79,7 +80,11 @@ async fn main() -> io::Result<()> {
 		.route("/bytes", get(bytes))
 		.with_state(state);
 
-	let listener = net::TcpListener::bind("0.0.0.0:9975").await?;
+	let listener = net::TcpListener::bind("0.0.0.0:9975")
+		.await?
+		.tap_io(|stream| {
+			let _ = stream.set_nodelay(true);
+		});
 	axum::serve(listener, app).await?;
 
 	Ok(())
