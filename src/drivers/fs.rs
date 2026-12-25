@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
-use core::{hint, mem, ptr, str};
+use core::{array, hint, mem, ptr, str};
 
 use fuse_abi::linux::fuse_out_header;
 use num_enum::TryFromPrimitive;
@@ -297,7 +297,12 @@ impl VirtioFsDriver {
 
 impl VirtioFsInterface for VirtioFsDriver {
 	fn get_mount_point(&self) -> String {
-		let tag = self.dev_cfg.raw.as_ptr().tag().read();
+		// KVM on AArch64 only emulates loads of a single register from device memory.
+		let tag = self.dev_cfg.raw.as_ptr().tag();
+		let tag: [u8; 36] = array::from_fn(|i| {
+			// SAFETY: `i` is within the bounds of the tag.
+			unsafe { tag.map(|tag| tag.cast::<u8>().add(i)) }.read()
+		});
 		let tag = str::from_utf8(&tag).unwrap();
 		let tag = tag.split('\0').next().unwrap();
 		tag.to_owned()
