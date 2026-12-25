@@ -13,6 +13,6 @@ serde = { version = "1", features = ["derive"] }
 hermit = { path = "../../crates/hermit" }
 
 [build-dependencies]
-built = { version = "0.8", features = ["git2", "chrono"] }
+built = { version = "0.9", features = ["git2", "jiff"] }
 
 [lints]

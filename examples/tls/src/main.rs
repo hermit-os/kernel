@@ -8,7 +8,6 @@
 //! Test the server with follow command:
 //! curl --verbose --insecure -d "Hello World" -X POST https://127.0.0.1:9975/echo
 
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -20,6 +19,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
+use pki_types::pem::{self, PemObject};
 use pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 use tokio::net::TcpListener;
@@ -111,23 +111,19 @@ async fn echo(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, hyper::Er
 }
 
 // Load public certificate from file.
-fn load_certs() -> io::Result<Vec<CertificateDer<'static>>> {
+fn load_certs() -> Result<Vec<CertificateDer<'static>>, pem::Error> {
 	// using an in-memory file just to avoid FUSE configuration
 	static CERTS: &[u8] = include_bytes!("./sample.pem");
-	let buf = io::Cursor::new(CERTS);
-	let mut reader = io::BufReader::new(buf);
 
 	// Load and return certificate.
-	rustls_pemfile::certs(&mut reader).collect()
+	CertificateDer::pem_slice_iter(CERTS).collect()
 }
 
 // Load private key from file.
-fn load_private_key() -> io::Result<PrivateKeyDer<'static>> {
+fn load_private_key() -> Result<PrivateKeyDer<'static>, pem::Error> {
 	// using an in-memory file just to avoid FUSE configuration
 	static KEY: &[u8] = include_bytes!("./sample.rsa");
-	let buf = io::Cursor::new(KEY);
-	let mut reader = io::BufReader::new(buf);
 
 	// Load and return a single private key.
-	rustls_pemfile::private_key(&mut reader).map(|key| key.unwrap())
+	PrivateKeyDer::from_pem_slice(KEY)
 }
