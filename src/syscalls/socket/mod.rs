@@ -973,32 +973,37 @@ pub unsafe extern "C" fn sys_getsockopt(
 	optval: *mut c_void,
 	optlen: *mut socklen_t,
 ) -> i32 {
-	let option = SocketOption::from_level_optname(level, optname);
-	let optval = unsafe { &mut *optval.cast::<i32>() };
-	let optlen = unsafe { &mut *optlen };
+	const OPTION_LEN: socklen_t = size_of::<i32>() as socklen_t;
 
+	let option = SocketOption::from_level_optname(level, optname);
 	let Some(option) = option else {
 		error!("getsockopt: unsupported option level={level:x} optname={optname:x}.");
 		return -i32::from(Errno::Inval);
 	};
 
+	if optval.is_null() || optlen.is_null() {
+		return -i32::from(Errno::Fault);
+	}
+
+	// The application may pass misaligned pointers.
+	if unsafe { optlen.read_unaligned() } < OPTION_LEN {
+		return -i32::from(Errno::Inval);
+	}
+
 	let obj = get_object(fd);
-	let result = obj.map_or_else(
+	obj.map_or_else(
 		|e| -i32::from(e),
 		|v| {
 			block_on(async { v.read().await.getsockopt(option).await }, None).map_or_else(
 				|e| -i32::from(e),
-				|value| {
-					*optval = value;
-					*optlen = size_of::<i32>().try_into().unwrap();
+				|value| unsafe {
+					optval.cast::<i32>().write_unaligned(value);
+					optlen.write_unaligned(OPTION_LEN);
 					0
 				},
 			)
 		},
-	);
-
-	*optlen = 0;
-	result
+	)
 }
 
 #[hermit_macro::system(errno)]
