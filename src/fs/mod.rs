@@ -173,7 +173,8 @@ impl ObjectInterface for DirectoryReader {
 			error!("Invalid offset for directory lseek ({offset})");
 			return Err(Errno::Inval);
 		}
-		*self.read_idx.lock().await = offset as usize;
+		let index = usize::try_from(offset).map_err(|_| Errno::Inval)?;
+		*self.read_idx.lock().await = index;
 		Ok(offset)
 	}
 }
