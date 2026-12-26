@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "hermit")]
 use hermit as _;
@@ -41,6 +41,38 @@ impl Drop for DtorNotifier {
 	fn drop(&mut self) {
 		TLS_DESTRUCTOR_RAN.store(true, Ordering::SeqCst);
 	}
+}
+
+/// Threads which do not call the kernel must not prevent a sleeping thread from waking up.
+fn wake_up_despite_busy_threads() {
+	static STOP: AtomicBool = AtomicBool::new(false);
+	const LIMIT: u64 = 1 << 32;
+
+	// Keep every core busy.
+	let num_threads = thread::available_parallelism().map_or(1, |n| n.get());
+	let handles = (0..num_threads)
+		.map(|_| {
+			thread::spawn(|| {
+				(0..LIMIT)
+					.take_while(|_| !STOP.load(Ordering::Relaxed))
+					.count() as u64
+			})
+		})
+		.collect::<Vec<_>>();
+
+	let now = Instant::now();
+	thread::sleep(Duration::from_millis(100));
+	let elapsed = now.elapsed();
+	STOP.store(true, Ordering::Relaxed);
+
+	for handle in handles {
+		assert_ne!(
+			handle.join().unwrap(),
+			LIMIT,
+			"sleeping thread did not wake up"
+		);
+	}
+	println!("Woke up after {elapsed:?} despite {num_threads} busy threads");
 }
 
 fn main() {
@@ -209,4 +241,6 @@ fn main() {
 	}
 
 	println!("Additional TLS scenarios finished");
+
+	wake_up_despite_busy_threads();
 }
