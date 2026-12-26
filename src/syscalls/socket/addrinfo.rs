@@ -78,7 +78,8 @@ impl fmt::Debug for addrinfo {
 impl Drop for addrinfo {
 	fn drop(&mut self) {
 		if !self.ai_addr.is_null() {
-			let ai_addr = unsafe { sockaddr::as_box(self.ai_addr).unwrap() };
+			// The application may have changed the family.
+			let ai_addr = unsafe { sockaddr::as_box(self.ai_addr) };
 			drop(ai_addr);
 		}
 
@@ -195,8 +196,13 @@ pub unsafe extern "C" fn sys_getaddrinfo(
 	nodename: *const c_char,
 	servname: *const c_char,
 	hints: *const addrinfo,
-	res: &mut MaybeUninit<addrinfoList>,
+	res: *mut MaybeUninit<addrinfoList>,
 ) -> i32 {
+	if res.is_null() || !res.is_aligned() || !hints.is_aligned() {
+		crate::errno::ToErrno::set_errno(crate::errno::Errno::Fault);
+		return Eai::System.into();
+	}
+
 	macro_rules! to_str {
 		($expr:expr $(,)?) => {{
 			if $expr.is_null() {
@@ -286,7 +292,9 @@ pub unsafe extern "C" fn sys_getaddrinfo(
 		return Eai::Noname.into();
 	}
 
-	res.write(addrinfo);
+	unsafe {
+		res.write(MaybeUninit::new(addrinfo));
+	}
 
 	0
 }
@@ -511,7 +519,7 @@ fn resolve(
 			match $expr {
 				Ok(val) => val,
 				Err(err) => {
-					i32::from(err).set_errno();
+					err.set_errno();
 					return Err(Eai::System);
 				}
 			}
