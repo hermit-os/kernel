@@ -640,7 +640,7 @@ fn __set_oneshot_timer(wakeup_time: Option<u64>) {
 		// wt is the absolute wakeup time in microseconds based on processor::get_timer_ticks.
 		// We can simply multiply it by the processor frequency to get the absolute Time-Stamp Counter deadline
 		// (see processor::get_timer_ticks).
-		let tsc_deadline = wt * (u64::from(processor::get_frequency()));
+		let tsc_deadline = wt.saturating_mul(u64::from(processor::get_frequency()));
 
 		// Enable the APIC Timer in TSC-Deadline Mode and let it start by writing to the respective MSR.
 		local_apic_write(
@@ -664,7 +664,10 @@ fn __set_oneshot_timer(wakeup_time: Option<u64>) {
 		1
 	};
 	let init_count = cmp::min(
-		CALIBRATED_COUNTER_VALUE.get().unwrap() * ticks,
+		CALIBRATED_COUNTER_VALUE
+			.get()
+			.unwrap()
+			.saturating_mul(ticks),
 		u64::from(u32::MAX),
 	);
 

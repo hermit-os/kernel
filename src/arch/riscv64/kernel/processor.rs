@@ -287,7 +287,7 @@ pub fn set_oneshot_timer(wakeup_time: Option<u64>) {
 	unsafe {
 		sie::set_stimer();
 	}
-	let next_time = wt * u64::from(get_frequency());
+	let next_time = wt.saturating_mul(u64::from(get_frequency()));
 
 	sbi_rt::set_timer(next_time);
 }
