@@ -28,7 +28,7 @@ use crate::fd::{
 };
 use crate::fs::{self, FileAttr, SeekWhence};
 use crate::time::timespec;
-use crate::{env, init_buf};
+use crate::{env, init_buf, io};
 
 #[cfg(all(target_os = "none", not(feature = "common-os")))]
 mod alloc_;
@@ -432,15 +432,53 @@ pub extern "C" fn sys_close(fd: RawFd) -> i32 {
 	obj.map_or_else(|e| -i32::from(e), |_| 0)
 }
 
+/// Checks a buffer for errors that can be detected without knowing its allocation.
+fn check_buf(buf: *const u8, len: usize) -> io::Result<()> {
+	if len > isize::MAX as usize {
+		return Err(Errno::Inval);
+	}
+
+	if buf.is_null() || buf.addr().checked_add(len).is_none() {
+		return Err(Errno::Fault);
+	}
+
+	Ok(())
+}
+
+/// Returns the buffer of a system call, which may be null if `len` is zero.
+unsafe fn buf_from_ptr<'a>(buf: *const u8, len: usize) -> io::Result<&'a [u8]> {
+	if len == 0 {
+		return Ok(&[]);
+	}
+
+	check_buf(buf, len)?;
+	Ok(unsafe { slice::from_raw_parts(buf, len) })
+}
+
+/// Like [`buf_from_ptr`], but for a buffer the system call writes to.
+unsafe fn buf_from_ptr_mut<'a>(buf: *mut u8, len: usize) -> io::Result<&'a mut [u8]> {
+	if len == 0 {
+		return Ok(&mut []);
+	}
+
+	check_buf(buf, len)?;
+	let buf = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
+	Ok(init_buf::init_buf(buf))
+}
+
+unsafe fn read(fd: RawFd, buf: *mut u8, len: usize) -> isize {
+	unsafe { buf_from_ptr_mut(buf, len) }
+		.and_then(|buf| fd::read(fd, buf))
+		.map_or_else(
+			|e| isize::try_from(-i32::from(e)).unwrap(),
+			|v| v.try_into().unwrap(),
+		)
+}
+
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_read(fd: RawFd, buf: *mut u8, len: usize) -> isize {
-	let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
-	let slice = init_buf::init_buf(slice);
-	fd::read(fd, slice).map_or_else(
-		|e| isize::try_from(-i32::from(e)).unwrap(),
-		|v| v.try_into().unwrap(),
-	)
+	unsafe { read(fd, buf, len) }
 }
 
 /// `read()` attempts to read `nbyte` of data to the object referenced by the
@@ -500,11 +538,12 @@ pub unsafe extern "C" fn sys_readv(fd: RawFd, iov: *const iovec, iovcnt: usize) 
 }
 
 unsafe fn write(fd: RawFd, buf: *const u8, len: usize) -> isize {
-	let slice = unsafe { slice::from_raw_parts(buf, len) };
-	fd::write(fd, slice).map_or_else(
-		|e| isize::try_from(-i32::from(e)).unwrap(),
-		|v| v.try_into().unwrap(),
-	)
+	unsafe { buf_from_ptr(buf, len) }
+		.and_then(|buf| fd::write(fd, buf))
+		.map_or_else(
+			|e| isize::try_from(-i32::from(e)).unwrap(),
+			|v| v.try_into().unwrap(),
+		)
 }
 
 #[hermit_macro::system(errno)]

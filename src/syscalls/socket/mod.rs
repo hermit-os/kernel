@@ -6,10 +6,10 @@ mod addrinfo;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::ffi::{c_char, c_void};
-use core::mem::MaybeUninit;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 #[allow(unused_imports)]
 use core::ops::DerefMut;
+#[cfg(feature = "dns")]
 use core::slice;
 
 use num_enum::{IntoPrimitive, TryFromPrimitive, TryFromPrimitiveError};
@@ -29,7 +29,6 @@ use crate::fd::{
 	self, Endpoint, ListenEndpoint, ObjectInterface, RawFd, SocketOption, SocketOptionSocket,
 	SocketOptionValue, get_object, insert_object,
 };
-use crate::init_buf;
 use crate::syscalls::block_on;
 
 #[derive(TryFromPrimitive, IntoPrimitive, PartialEq, Eq, Clone, Copy, Debug)]
@@ -1093,12 +1092,7 @@ pub extern "C" fn sys_shutdown_socket(fd: RawFd, how: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_recv(fd: RawFd, buf: *mut u8, len: usize, flags: i32) -> isize {
 	if flags == 0 {
-		let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
-		let slice = init_buf::init_buf(slice);
-		fd::read(fd, slice).map_or_else(
-			|e| isize::try_from(-i32::from(e)).unwrap(),
-			|v| v.try_into().unwrap(),
-		)
+		unsafe { super::read(fd, buf, len) }
 	} else {
 		(-i32::from(Errno::Inval)).try_into().unwrap()
 	}
@@ -1153,7 +1147,10 @@ pub unsafe extern "C" fn sys_sendto(
 		return (-i32::from(Errno::Inval)).try_into().unwrap();
 	};
 
-	let slice = unsafe { slice::from_raw_parts(buf, len) };
+	let slice = match unsafe { super::buf_from_ptr(buf, len) } {
+		Ok(slice) => slice,
+		Err(e) => return isize::try_from(-i32::from(e)).unwrap(),
+	};
 	let obj = get_object(fd);
 
 	obj.map_or_else(
@@ -1177,8 +1174,10 @@ pub unsafe extern "C" fn sys_recvfrom(
 	addr: *mut sockaddr,
 	addrlen: *mut socklen_t,
 ) -> isize {
-	let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
-	let slice = init_buf::init_buf(slice);
+	let slice = match unsafe { super::buf_from_ptr_mut(buf, len) } {
+		Ok(slice) => slice,
+		Err(e) => return isize::try_from(-i32::from(e)).unwrap(),
+	};
 	let obj = get_object(fd);
 	obj.map_or_else(
 		|e| isize::try_from(-i32::from(e)).unwrap(),
