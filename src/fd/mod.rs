@@ -382,11 +382,65 @@ pub(crate) trait ObjectInterface: Sync + Send {
 		Err(Errno::Nosys)
 	}
 
+	/// Fills `bufs` in order as a single operation, like `read` does with a contiguous buffer.
+	///
+	/// The default implementation reads into the buffers one after another. Only the first `read`
+	/// may wait for data. Datagram sockets have to override it, because every `read` consumes a
+	/// separate datagram.
+	async fn read_vectored(&self, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
+		let mut total = 0;
+		for buf in bufs.iter_mut().filter(|buf| !buf.is_empty()) {
+			let buf_len = buf.len();
+			let mut read = pin!(self.read(buf));
+			let result = if total == 0 {
+				read.await
+			} else {
+				match future::poll_fn(|cx| Ready(read.as_mut().poll(cx))).await {
+					Ready(result) => result,
+					Pending => break,
+				}
+			};
+
+			match result {
+				Ok(len) => {
+					total += len;
+					if len < buf_len {
+						break;
+					}
+				}
+				Err(_) if total > 0 => break,
+				Err(err) => return Err(err),
+			}
+		}
+		Ok(total)
+	}
+
 	/// `async_write` attempts to write `len` bytes to the object references
 	/// by the descriptor
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
 		let _buf = buf;
 		Err(Errno::Nosys)
+	}
+
+	/// Writes `bufs` in order as a single operation, like `write` does with the concatenated buffers.
+	///
+	/// The default implementation writes the buffers one after another. Sockets have to override it,
+	/// because every `write` may result in a separate packet.
+	async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize> {
+		let mut written = 0;
+		for buf in bufs.iter().filter(|buf| !buf.is_empty()) {
+			match self.write(buf).await {
+				Ok(len) => {
+					written += len;
+					if len < buf.len() {
+						break;
+					}
+				}
+				Err(_) if written > 0 => break,
+				Err(err) => return Err(err),
+			}
+		}
+		Ok(written)
 	}
 
 	/// `lseek` function repositions the offset of the file descriptor fildes
@@ -537,23 +591,14 @@ pub(crate) fn read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
 	block_on(async { obj.read().await.read(buf).await }, None)
 }
 
-/// Like [`read`], but returns [`Errno::Again`] instead of blocking
-/// if no data is available right away.
-pub(crate) fn try_read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_vectored(fd: RawFd, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
 	let obj = get_object(fd)?;
 
-	if buf.is_empty() {
+	if bufs.iter().all(|buf| buf.is_empty()) {
 		return Ok(0);
 	}
 
-	block_on(
-		async { obj.read().await.read(buf).await },
-		Some(Duration::ZERO),
-	)
-	.map_err(|err| match err {
-		Errno::Time => Errno::Again,
-		err => err,
-	})
+	block_on(async { obj.read().await.read_vectored(bufs).await }, None)
 }
 
 /// Flushes a file to the storage it lives on.
@@ -588,6 +633,16 @@ pub(crate) fn write(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
 pub(crate) fn truncate(fd: RawFd, length: usize) -> io::Result<()> {
 	let obj = get_object(fd)?;
 	block_on(async { obj.read().await.truncate(length).await }, None)
+}
+
+pub(crate) fn write_vectored(fd: RawFd, bufs: &[&[u8]]) -> io::Result<usize> {
+	let obj = get_object(fd)?;
+
+	if bufs.iter().all(|buf| buf.is_empty()) {
+		return Ok(0);
+	}
+
+	block_on(async { obj.read().await.write_vectored(bufs).await }, None)
 }
 
 async fn poll_fds(fds: &mut [PollFd]) -> io::Result<u64> {

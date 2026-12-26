@@ -1,6 +1,6 @@
 //! This example requires setting HERMIT_IP=127.0.0.1
 
-use std::io::{self, IoSliceMut, Read, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 #[cfg(target_os = "hermit")]
 use std::os::fd::AsRawFd;
@@ -112,6 +112,87 @@ fn read_vectored(addr: SocketAddr) -> io::Result<()> {
 
 	done.store(true, Ordering::Relaxed);
 	watchdog.join().unwrap();
+	Ok(())
+}
+
+/// `write_vectored` must send all buffers in order, even if they do not fit into the send buffer.
+fn write_vectored(addr: SocketAddr) -> io::Result<()> {
+	let data = (0..1_000_000u32)
+		.map(|i| (i % 251) as u8)
+		.collect::<Vec<_>>();
+
+	let listener = TcpListener::bind(addr)?;
+	let t = thread::spawn(move || -> io::Result<Vec<u8>> {
+		let mut client = TcpStream::connect(addr)?;
+		let mut received = Vec::new();
+		client.read_to_end(&mut received)?;
+		Ok(received)
+	});
+
+	let (mut socket, _) = listener.accept()?;
+	let (head, body) = data.split_at(13);
+	let (body, tail) = body.split_at(600_000);
+	let mut bufs = [head, &[], body, tail].map(IoSlice::new);
+	let mut bufs = bufs.as_mut_slice();
+	while !bufs.is_empty() {
+		let n = socket.write_vectored(bufs)?;
+		assert_ne!(n, 0);
+		IoSlice::advance_slices(&mut bufs, n);
+	}
+	drop(socket);
+
+	assert!(t.join().unwrap()? == data);
+	eprintln!("write_vectored on {addr}: ok");
+	Ok(())
+}
+
+#[cfg(target_os = "hermit")]
+fn iovec(ptr: *const u8, len: usize) -> hermit_abi::iovec {
+	hermit_abi::iovec {
+		iov_base: ptr.cast_mut().cast(),
+		iov_len: len,
+	}
+}
+
+/// `writev` and `readv` on a UDP socket must transfer all buffers as a single datagram.
+#[cfg(target_os = "hermit")]
+fn vectored_udp(addr: SocketAddr) -> io::Result<()> {
+	let receiver = UdpSocket::bind(addr)?;
+	let sender = UdpSocket::bind(SocketAddr::new(addr.ip(), 0))?;
+	sender.connect(addr)?;
+
+	let (head, tail) = TO_SEND.split_at(5);
+	let iov = [
+		iovec(head.as_ptr(), head.len()),
+		iovec(std::ptr::null(), 0),
+		iovec(tail.as_ptr(), tail.len()),
+	];
+	for _ in 0..2 {
+		let n = unsafe { hermit_abi::writev(sender.as_raw_fd(), iov.as_ptr(), iov.len()) };
+		assert_eq!(n, TO_SEND.len() as isize);
+	}
+
+	let mut buf = [0u8; 64];
+	let n = receiver.recv(&mut buf)?;
+	assert_eq!(&buf[..n], TO_SEND);
+
+	// The second datagram is shorter than the buffers, so `readv` must not wait for another one.
+	let mut head = [0u8; 3];
+	let mut tail = [0u8; 64];
+	let iov = [
+		iovec(head.as_mut_ptr(), head.len()),
+		iovec(std::ptr::null(), 0),
+		iovec(tail.as_mut_ptr(), tail.len()),
+	];
+	let n = unsafe { hermit_abi::readv(receiver.as_raw_fd(), iov.as_ptr(), iov.len()) };
+	assert_eq!(n, TO_SEND.len() as isize);
+	assert_eq!(head, TO_SEND[..3]);
+	assert_eq!(tail[..TO_SEND.len() - 3], TO_SEND[3..]);
+
+	for f in [hermit_abi::readv, hermit_abi::writev] {
+		assert_eq!(unsafe { f(sender.as_raw_fd(), std::ptr::null(), 0) }, 0);
+	}
+	eprintln!("vectored_udp on {addr}: ok");
 	Ok(())
 }
 
@@ -376,6 +457,15 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9981)),
 	] {
 		connected_udp_local_addr(addr)?;
+	}
+
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9982)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9982)),
+	] {
+		write_vectored(addr)?;
+		#[cfg(target_os = "hermit")]
+		vectored_udp(addr)?;
 	}
 
 	Ok(())

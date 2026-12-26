@@ -148,7 +148,7 @@ impl Socket {
 	fn poll_recv(
 		&self,
 		cx: &mut Context<'_>,
-		buf: &mut [u8],
+		bufs: &mut [&mut [u8]],
 	) -> Poll<io::Result<(usize, IpEndpoint)>> {
 		self.with(|socket| {
 			if !socket.is_open() {
@@ -166,9 +166,13 @@ impl Socket {
 			let Ok((data, meta)) = socket.recv() else {
 				return Poll::Ready(Err(Errno::Io));
 			};
-			let len = data.len().min(buf.len());
-			buf[..len].copy_from_slice(&data[..len]);
-			Poll::Ready(Ok((len, meta.endpoint)))
+			let mut rest = data;
+			for buf in bufs {
+				let (head, tail) = rest.split_at(rest.len().min(buf.len()));
+				buf[..head.len()].copy_from_slice(head);
+				rest = tail;
+			}
+			Poll::Ready(Ok((data.len() - rest.len(), meta.endpoint)))
 		})
 	}
 }
@@ -258,15 +262,24 @@ impl ObjectInterface for Socket {
 	}
 
 	async fn recvfrom(&self, buf: &mut [u8]) -> io::Result<(usize, Endpoint)> {
-		future::poll_fn(|cx| self.poll_recv(cx, buf))
+		future::poll_fn(|cx| self.poll_recv(cx, &mut [&mut *buf]))
 			.await
 			.map(|(len, endpoint)| (len, Endpoint::Ip(endpoint)))
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-		future::poll_fn(|cx| self.poll_recv(cx, buf))
+		self.read_vectored(&mut [buf]).await
+	}
+
+	async fn read_vectored(&self, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
+		future::poll_fn(|cx| self.poll_recv(cx, bufs))
 			.await
 			.map(|(len, _)| len)
+	}
+
+	async fn write_vectored(&self, bufs: &[&[u8]]) -> io::Result<usize> {
+		// All buffers belong to a single datagram.
+		self.write(&bufs.concat()).await
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {
