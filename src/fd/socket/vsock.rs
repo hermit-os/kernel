@@ -52,6 +52,10 @@ pub struct Socket {
 	is_nonblocking: bool,
 }
 
+pub(crate) fn is_available() -> bool {
+	hardware::get_vsock_driver().is_some()
+}
+
 impl Socket {
 	pub fn new() -> Self {
 		Self {

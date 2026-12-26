@@ -617,6 +617,11 @@ pub extern "C" fn sys_socket(domain: i32, type_: i32, protocol: i32) -> i32 {
 			return -i32::from(Errno::Socktnosupport);
 		}
 
+		// The socket operations rely on the driver.
+		if !vsock::is_available() {
+			return -i32::from(Errno::Nodev);
+		}
+
 		let mut socket = vsock::Socket::new();
 
 		if sock_flags.contains(SockFlags::SOCK_NONBLOCK) {
