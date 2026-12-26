@@ -586,10 +586,14 @@ pub unsafe extern "C" fn sys_ioctl(fd: RawFd, cmd: i32, argp: *mut core::ffi::c_
 	let cmd = IoCtlCall::from_bits(cmd as u32);
 	let call_size = cmd.call_size() as usize;
 
-	let argp = unsafe {
+	let argp = if call_size == 0 {
+		&mut []
+	} else if argp.is_null() {
+		return -i32::from(Errno::Fault);
+	} else {
 		// SAFETY: the function is unsafe already
 		// Safety is upheld by caller, who ensures `argp`'s sizes matches the value specified as part of the ioctl number
-		slice::from_raw_parts_mut(argp.cast::<u8>(), call_size)
+		unsafe { slice::from_raw_parts_mut(argp.cast::<u8>(), call_size) }
 	};
 
 	let obj = get_object(fd);
