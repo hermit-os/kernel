@@ -150,7 +150,8 @@ pub fn boot_processor_main() -> ! {
 	drivers::pci::print_information();
 
 	// Start the initd task.
-	unsafe { PerCoreScheduler::spawn(initd, 0, scheduler::task::NORMAL_PRIO, 0, USER_STACK_SIZE) };
+	unsafe { PerCoreScheduler::spawn(initd, 0, scheduler::task::NORMAL_PRIO, 0, USER_STACK_SIZE) }
+		.expect("failed to spawn initd");
 
 	// Run the scheduler loop.
 	PerCoreScheduler::run();

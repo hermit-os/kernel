@@ -1,7 +1,7 @@
+use core::alloc::AllocError;
 use core::fmt::{Display, Formatter};
 use core::ops::Add;
 
-use align_address::Align;
 use free_list::{FreeList, PageLayout, PageRange};
 use hermit_sync::{InterruptTicketMutex, Lazy};
 use memory_addresses::{PhysAddr, VirtAddr};
@@ -50,23 +50,37 @@ pub const MARKER: u64 = 0xdead_beef;
 pub const GUARD_PAGE_MARKER: u64 = 0xdead_cafe;
 
 pub fn allocate_stack(requested_size: usize) -> StackAllocation {
-	// Determine basic number of pages
-	let num_pages =
-		requested_size.align_up(BasePageSize::SIZE as usize) / BasePageSize::SIZE as usize;
+	try_allocate_stack(requested_size).expect("failed to allocate stack")
+}
 
-	let pages_with_guard = num_pages + 1;
-	let size = pages_with_guard * BasePageSize::SIZE as usize;
-	let layout = PageLayout::from_size_align(size, BasePageSize::SIZE as usize).unwrap();
+pub fn try_allocate_stack(requested_size: usize) -> Result<StackAllocation, AllocError> {
+	const PAGE_SIZE: usize = BasePageSize::SIZE as usize;
+
+	// Add a guard page
+	let size = requested_size
+		.checked_next_multiple_of(PAGE_SIZE)
+		.and_then(|size| size.checked_add(PAGE_SIZE))
+		.ok_or(AllocError)?;
+	let num_pages = size / PAGE_SIZE - 1;
+	let layout = PageLayout::from_size_align(size, PAGE_SIZE).map_err(|_| AllocError)?;
 
 	// Allocate virtual memory for this stack
 	let page_range = STACK_FREE_LIST
 		.lock()
 		.allocate(layout)
-		.expect("failed to allocate virtual memory space for stack");
+		.map_err(|_| AllocError)?;
 	let stack_start = page_range.start();
 
 	// Allocate physical pages for this stack
-	let frame_range = FrameAlloc::allocate(layout).expect("failed to allocate frames for stack");
+	let Ok(frame_range) = FrameAlloc::allocate(layout) else {
+		unsafe {
+			STACK_FREE_LIST
+				.lock()
+				.deallocate(page_range)
+				.expect("failed to free stack memory");
+		}
+		return Err(AllocError);
+	};
 	let phys_addr_start = PhysAddr::new(frame_range.start() as u64);
 	let virt_addr_start = VirtAddr::new(stack_start as u64);
 
@@ -104,12 +118,12 @@ pub fn allocate_stack(requested_size: usize) -> StackAllocation {
 		marker_addr.as_mut_ptr::<u64>().write(MARKER);
 	}
 
-	StackAllocation {
+	Ok(StackAllocation {
 		virt_addr: virt_addr_start,
 		phys_addr: phys_addr_start,
 		stack_size: size,
 		weak: false,
-	}
+	})
 }
 
 pub struct StackAllocation {

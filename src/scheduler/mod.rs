@@ -233,16 +233,22 @@ impl From<NewTask> for Task {
 
 impl PerCoreScheduler {
 	/// Spawn a new task.
+	///
+	/// Fails if an argument is invalid or if there is not enough memory for the stacks.
 	pub unsafe fn spawn(
 		func: unsafe extern "C" fn(usize),
 		arg: usize,
 		prio: Priority,
 		core_id: CoreId,
 		stack_size: usize,
-	) -> TaskId {
+	) -> io::Result<TaskId> {
+		if usize::from(prio.into()) >= NO_PRIORITIES || core_id >= get_processor_count() {
+			return Err(Errno::Inval);
+		}
+
 		// Create the new task.
+		let stacks = TaskStacks::new(stack_size).map_err(|_| Errno::Nomem)?;
 		let tid = get_tid();
-		let stacks = TaskStacks::new(stack_size);
 		let new_task = NewTask {
 			tid,
 			func,
@@ -294,11 +300,11 @@ impl PerCoreScheduler {
 			kernel::wakeup_core(core_id);
 		}
 
-		tid
+		Ok(tid)
 	}
 
 	#[cfg(feature = "newlib")]
-	fn clone_impl(&self, func: extern "C" fn(usize), arg: usize) -> TaskId {
+	fn clone_impl(&self, func: extern "C" fn(usize), arg: usize) -> io::Result<TaskId> {
 		static NEXT_CORE_ID: AtomicU32 = AtomicU32::new(1);
 
 		// Get the Core ID of the next CPU.
@@ -332,7 +338,8 @@ impl PerCoreScheduler {
 					.get_user_stack()
 					.map(|s| s.stack_size())
 					.unwrap_or_default(),
-			),
+			)
+			.map_err(|_| Errno::Nomem)?,
 			object_map: current_task_borrowed.object_map.clone(),
 		};
 
@@ -375,11 +382,11 @@ impl PerCoreScheduler {
 			kernel::wakeup_core(core_id);
 		}
 
-		tid
+		Ok(tid)
 	}
 
 	#[cfg(feature = "newlib")]
-	pub fn clone(&self, func: extern "C" fn(usize), arg: usize) -> TaskId {
+	pub fn clone(&self, func: extern "C" fn(usize), arg: usize) -> io::Result<TaskId> {
 		without_interrupts(|| self.clone_impl(func, arg))
 	}
 
@@ -1014,14 +1021,14 @@ pub unsafe fn spawn(
 	prio: Priority,
 	stack_size: usize,
 	selector: isize,
-) -> TaskId {
+) -> io::Result<TaskId> {
 	static CORE_COUNTER: AtomicU32 = AtomicU32::new(1);
 
 	let core_id = if selector < 0 {
 		// use Round Robin to schedule the cores
 		CORE_COUNTER.fetch_add(1, Ordering::SeqCst) % get_processor_count()
 	} else {
-		selector as u32
+		CoreId::try_from(selector).map_err(|_| Errno::Inval)?
 	};
 
 	unsafe { PerCoreScheduler::spawn(func, arg, prio, core_id, stack_size) }

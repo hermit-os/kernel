@@ -119,7 +119,10 @@ pub unsafe extern "C" fn sys_nanosleep(rqtp: *const timespec, _rmtp: *mut timesp
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_clone(id: *mut Tid, func: extern "C" fn(usize), arg: usize) -> i32 {
-	let task_id = core_scheduler().clone(func, arg);
+	let task_id = match core_scheduler().clone(func, arg) {
+		Ok(task_id) => task_id,
+		Err(e) => return -i32::from(e),
+	};
 
 	if !id.is_null() {
 		unsafe {
@@ -152,6 +155,7 @@ pub extern "C" fn sys_signal(_handler: SignalHandler) -> i32 {
 	0
 }
 
+/// Creates a new thread and returns its identifier or 0 if this is not possible.
 #[hermit_macro::system]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_spawn2(
@@ -161,7 +165,8 @@ pub unsafe extern "C" fn sys_spawn2(
 	stack_size: usize,
 	selector: isize,
 ) -> Tid {
-	unsafe { scheduler::spawn(func, arg, Priority::from(prio), stack_size, selector).into() }
+	unsafe { scheduler::spawn(func, arg, Priority::from(prio), stack_size, selector) }
+		.map_or(0, TaskId::into)
 }
 
 #[hermit_macro::system]
@@ -173,8 +178,11 @@ pub unsafe extern "C" fn sys_spawn(
 	prio: u8,
 	selector: isize,
 ) -> i32 {
-	let new_id = unsafe {
-		scheduler::spawn(func, arg, Priority::from(prio), USER_STACK_SIZE, selector).into()
+	let new_id = match unsafe {
+		scheduler::spawn(func, arg, Priority::from(prio), USER_STACK_SIZE, selector)
+	} {
+		Ok(new_id) => new_id.into(),
+		Err(e) => return -i32::from(e),
 	};
 
 	if !id.is_null() {

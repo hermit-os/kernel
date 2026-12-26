@@ -1,9 +1,8 @@
-use align_address::Align;
+use core::alloc::AllocError;
 
 use crate::arch::kernel::core_local::core_scheduler;
-use crate::arch::mm::paging::{BasePageSize, PageSize};
 use crate::config::{DEFAULT_STACK_SIZE, KERNEL_STACK_SIZE};
-use crate::mm::stack_alloc::{StackAllocation, allocate_stack};
+use crate::mm::stack_alloc::{StackAllocation, try_allocate_stack};
 use crate::scheduler::task::{Task, TaskFrame};
 use crate::scheduler::{PerCoreSchedulerExt, timer_interrupts};
 
@@ -83,20 +82,11 @@ pub struct TaskStacks {
 }
 
 impl TaskStacks {
-	pub fn new(size: usize) -> Self {
-		let user_stack_size = if size < KERNEL_STACK_SIZE {
-			KERNEL_STACK_SIZE
-		} else {
-			size.align_up(BasePageSize::SIZE as usize)
-		};
-
-		let kernel_stack = allocate_stack(DEFAULT_STACK_SIZE);
-		let user_stack = allocate_stack(user_stack_size);
-
-		TaskStacks {
-			kernel_stack,
-			user_stack: Some(user_stack),
-		}
+	pub fn new(size: usize) -> Result<Self, AllocError> {
+		Ok(TaskStacks {
+			kernel_stack: try_allocate_stack(DEFAULT_STACK_SIZE)?,
+			user_stack: Some(try_allocate_stack(size.max(KERNEL_STACK_SIZE))?),
+		})
 	}
 
 	pub fn from_boot_stacks() -> TaskStacks {
@@ -114,16 +104,6 @@ impl TaskStacks {
 	#[inline(always)]
 	pub fn get_kernel_stack(&self) -> &StackAllocation {
 		&self.kernel_stack
-	}
-}
-
-impl Clone for TaskStacks {
-	fn clone(&self) -> TaskStacks {
-		if let Some(user_task) = self.user_stack.as_ref() {
-			TaskStacks::new(user_task.stack_size())
-		} else {
-			TaskStacks::from_boot_stacks()
-		}
 	}
 }
 
