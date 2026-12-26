@@ -99,10 +99,9 @@ pub extern "C" fn sys_usleep(usecs: u64) {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_nanosleep(rqtp: *const timespec, _rmtp: *mut timespec) -> i32 {
-	assert!(
-		!rqtp.is_null(),
-		"sys_nanosleep called with a zero rqtp parameter"
-	);
+	if rqtp.is_null() || !rqtp.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
 	let requested_time = unsafe { &*rqtp };
 	let Some(microseconds) = requested_time.to_sleep_usec() else {
 		debug!("sys_nanosleep called with an invalid requested time, returning -EINVAL");
