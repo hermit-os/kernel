@@ -908,6 +908,10 @@ pub extern "C" fn sys_dup(fd: RawFd) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_dup2(fd1: i32, fd2: i32) -> i32 {
+	if fd2 < 0 {
+		return -i32::from(Errno::Badf);
+	}
+
 	dup_object2(fd1, fd2).unwrap_or_else(|e| -i32::from(e))
 }
 
