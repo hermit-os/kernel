@@ -443,6 +443,9 @@ fn modified() {
 	GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Maximum size of a file on a FAT volume.
+const MAX_FILE_SIZE: usize = u32::MAX as usize;
+
 /// Where the FAT file system is attached in the VFS.
 const MOUNT_POINT: &str = "/root";
 
@@ -883,12 +886,16 @@ impl ObjectInterface for VfatFileHandle {
 		let volume = volume().await?;
 		let mut entry = resolve_file(&volume, &self.path).await?;
 		let mut state = self.state.lock().await;
-		state.reader = None;
-		modified();
 
 		let start = usize::try_from(state.pos).map_err(|_| Errno::Fbig)?;
-		let end = start.checked_add(buf.len()).ok_or(Errno::Fbig)?;
+		let end = start
+			.checked_add(buf.len())
+			.filter(|end| *end <= MAX_FILE_SIZE)
+			.ok_or(Errno::Fbig)?;
 		let old_len = usize::try_from(entry.len()).map_err(|_| Errno::Fbig)?;
+
+		state.reader = None;
+		modified();
 
 		// `FileWriter` only appends, so data behind `start` is cut off and
 		// written again after `buf`.
@@ -907,6 +914,9 @@ impl ObjectInterface for VfatFileHandle {
 			volume.truncate(&entry, start).await.map_err(map_err)?;
 			entry = resolve_file(&volume, &self.path).await?;
 		} else {
+			// The position may be far past the end after `lseek`.
+			gap.try_reserve_exact(start - old_len)
+				.map_err(|_| Errno::Nospc)?;
 			gap.resize(start - old_len, 0);
 		}
 
@@ -932,10 +942,16 @@ impl ObjectInterface for VfatFileHandle {
 
 		let new = match whence {
 			SeekWhence::Set => offset,
-			SeekWhence::Cur => i64::try_from(state.pos).unwrap() + offset,
+			SeekWhence::Cur => i64::try_from(state.pos)
+				.unwrap()
+				.checked_add(offset)
+				.ok_or(Errno::Overflow)?,
 			SeekWhence::End => {
 				let entry = resolve_file(&volume, &self.path).await?;
-				i64::try_from(entry.len()).unwrap() + offset
+				i64::try_from(entry.len())
+					.unwrap()
+					.checked_add(offset)
+					.ok_or(Errno::Overflow)?
 			}
 			_ => return Err(Errno::Inval),
 		};
@@ -959,6 +975,10 @@ impl ObjectInterface for VfatFileHandle {
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		if !self.opt.is_writable() {
 			return Err(Errno::Inval);
+		}
+
+		if size > MAX_FILE_SIZE {
+			return Err(Errno::Fbig);
 		}
 
 		let volume = volume().await?;
