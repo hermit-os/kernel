@@ -118,6 +118,29 @@ pub fn create_timer_abs(source: Source, wakeup_time: u64) {
 	}
 }
 
+/// Sets a timer, replacing any previous timer for the source, and reprograms the
+/// hardware timer for the next timer.
+#[cfg(feature = "preemptive")]
+pub fn set_timer_abs(source: Source, wakeup_time: u64) {
+	let timers = &mut core_scheduler().timers;
+	timers.slot_by_source_mut(source).wakeup_time = wakeup_time;
+	set_oneshot_timer(Some(timers.next_timer().wakeup_time));
+}
+
+/// Returns the time until the timer for a source is due, if it is set and not due yet.
+#[cfg(feature = "preemptive")]
+pub fn time_left(source: Source) -> Option<u64> {
+	let wakeup_time = core_scheduler()
+		.timers
+		.slot_by_source_mut(source)
+		.wakeup_time;
+	if wakeup_time == u64::MAX {
+		return None;
+	}
+	let now = crate::arch::kernel::processor::get_timer_ticks();
+	wakeup_time.checked_sub(now).filter(|&left| left > 0)
+}
+
 /// Clears all timers that are due and sets the next timer or disables it if no timer is pending.
 pub fn clear_active_and_set_next() {
 	let timers = &mut core_scheduler().timers;
