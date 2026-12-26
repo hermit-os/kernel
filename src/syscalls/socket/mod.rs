@@ -640,7 +640,10 @@ pub extern "C" fn sys_socket(domain: i32, type_: i32, protocol: i32) -> i32 {
 
 		#[cfg(feature = "udp")]
 		if sock == Sock::Dgram {
-			let handle = nic.create_udp_handle().unwrap();
+			let handle = match nic.create_udp_handle() {
+				Ok(handle) => handle,
+				Err(e) => return -i32::from(e),
+			};
 			drop(guard);
 			let mut socket = udp::Socket::new(handle, domain);
 
@@ -656,7 +659,10 @@ pub extern "C" fn sys_socket(domain: i32, type_: i32, protocol: i32) -> i32 {
 
 		#[cfg(feature = "tcp")]
 		if sock == Sock::Stream {
-			let handle = nic.create_tcp_handle().unwrap();
+			let handle = match nic.create_tcp_handle() {
+				Ok(handle) => handle,
+				Err(e) => return -i32::from(e),
+			};
 			drop(guard);
 			let mut socket = tcp::Socket::new(handle, domain);
 
