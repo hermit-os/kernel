@@ -560,9 +560,13 @@ pub fn virtual_to_physical(virtual_address: VirtAddr) -> Option<PhysAddr> {
 	for i in (0..PAGE_LEVELS).rev() {
 		let pte = unsafe { (*page_table_addr).entries[(vpn[i]) as usize] };
 		// trace!("PTE: {:?} , i: {}, vpn[i]: {:#X}", pte, i, vpn[i]);
+		if !pte.is_present() {
+			return None;
+		}
+
 		//Translation would raise a page-fault exception
 		assert!(
-			pte.is_present() && (pte.is_readable() || !pte.is_writable()),
+			pte.is_readable() || !pte.is_writable(),
 			"Invalid PTE: {pte:?}"
 		);
 
