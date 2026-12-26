@@ -1,3 +1,5 @@
+use hermit_sync::without_interrupts;
+
 use crate::arch::kernel;
 use crate::arch::kernel::core_local::{core_id, core_scheduler};
 use crate::arch::kernel::interrupts;
@@ -44,11 +46,15 @@ extern "C" fn initd(_arg: usize) {
 		fn main(argc: i32, argv: *const *const u8, env: *const *const u8);
 	}
 
-	// Initialize Drivers
-	drivers::init();
-	// The filesystem needs to be initialized before network to allow writing packet captures to a file.
-	fs::init();
-	executor::init();
+	// An interrupt handler cannot acknowledge its device before the initialization is
+	// completed. The device would keep its interrupt line active.
+	without_interrupts(|| {
+		// Initialize Drivers
+		drivers::init();
+		// The filesystem needs to be initialized before network to allow writing packet captures to a file.
+		fs::init();
+		executor::init();
+	});
 
 	syscalls::init();
 	#[cfg(feature = "shell")]

@@ -201,8 +201,9 @@ impl TaskFrame for Task {
 			(*state).x1 = arg as u64;
 			(*state).spsel = 1;
 
-			/* Zero the condition flags. */
-			(*state).spsr_el1 = 0x3e5;
+			// Zero the condition flags and start with enabled interrupts. Otherwise, a
+			// task which does not call the kernel could not be interrupted.
+			(*state).spsr_el1 = (SPSR_EL1::D::Masked + SPSR_EL1::M::EL1h).into();
 
 			// Set the task's stack pointer entry to the stack we have just crafted.
 			self.last_stack_pointer = stack;
