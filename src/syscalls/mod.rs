@@ -28,7 +28,7 @@ use crate::fd::{
 };
 use crate::fs::{self, FileAttr, SeekWhence};
 use crate::time::timespec;
-use crate::{env, init_buf};
+use crate::{env, init_buf, io};
 
 #[cfg(all(target_os = "none", not(feature = "common-os")))]
 mod alloc_;
@@ -122,11 +122,37 @@ pub(crate) fn shutdown(arg: i32) -> ! {
 	crate::arch::kernel::processor::shutdown(arg)
 }
 
+/// Maximum length of a path, including the terminating null byte.
+const PATH_MAX: usize = 4096;
+
+unsafe fn path_from_ptr<'a>(path: *const c_char) -> io::Result<&'a str> {
+	if path.is_null() {
+		return Err(Errno::Fault);
+	}
+
+	let path = unsafe { CStr::from_ptr(path) };
+	if path.count_bytes() >= PATH_MAX {
+		return Err(Errno::Nametoolong);
+	}
+
+	path.to_str().map_err(|_| Errno::Inval)
+}
+
+/// Converts a path argument or returns the error from the system call.
+macro_rules! try_path {
+	($path:expr) => {
+		match unsafe { path_from_ptr($path) } {
+			Ok(path) => path,
+			Err(e) => return -i32::from(e),
+		}
+	};
+}
+
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_rename(old: *const c_char, new: *const c_char) -> i32 {
-	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
-	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+	let old = try_path!(old);
+	let new = try_path!(new);
 
 	fs::rename(old, new).map_or_else(|e| -i32::from(e), |()| 0)
 }
@@ -134,8 +160,8 @@ pub unsafe extern "C" fn sys_rename(old: *const c_char, new: *const c_char) -> i
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_link(old: *const c_char, new: *const c_char) -> i32 {
-	let old = unsafe { CStr::from_ptr(old) }.to_str().unwrap();
-	let new = unsafe { CStr::from_ptr(new) }.to_str().unwrap();
+	let old = try_path!(old);
+	let new = try_path!(new);
 
 	fs::link(old, new).map_or_else(|e| -i32::from(e), |()| 0)
 }
@@ -143,8 +169,8 @@ pub unsafe extern "C" fn sys_link(old: *const c_char, new: *const c_char) -> i32
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_symlink(target: *const c_char, path: *const c_char) -> i32 {
-	let target = unsafe { CStr::from_ptr(target) }.to_str().unwrap();
-	let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
+	let target = try_path!(target);
+	let path = try_path!(path);
 
 	fs::symlink(target, path).map_or_else(|e| -i32::from(e), |()| 0)
 }
@@ -154,9 +180,11 @@ pub unsafe extern "C" fn sys_symlink(target: *const c_char, path: *const c_char)
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_readlink(path: *const c_char, buf: *mut u8, len: usize) -> isize {
-	let path = unsafe { CStr::from_ptr(path) }.to_str().unwrap();
+	if buf.is_null() && len > 0 {
+		return isize::try_from(-i32::from(Errno::Fault)).unwrap();
+	}
 
-	match fs::readlink(path) {
+	match unsafe { path_from_ptr(path) }.and_then(fs::readlink) {
 		Ok(target) => {
 			let len = target.len().min(len);
 			unsafe {
@@ -192,7 +220,7 @@ pub unsafe extern "C" fn sys_utimensat(
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_unlink(name: *const c_char) -> i32 {
-	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+	let name = try_path!(name);
 
 	fs::unlink(name).map_or_else(|e| -i32::from(e), |()| 0)
 }
@@ -200,7 +228,7 @@ pub unsafe extern "C" fn sys_unlink(name: *const c_char) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_mkdir(name: *const c_char, mode: u32) -> i32 {
-	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+	let name = try_path!(name);
 	let Some(mode) = AccessPermission::from_bits(mode) else {
 		return -i32::from(Errno::Inval);
 	};
@@ -211,7 +239,7 @@ pub unsafe extern "C" fn sys_mkdir(name: *const c_char, mode: u32) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_rmdir(name: *const c_char) -> i32 {
-	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+	let name = try_path!(name);
 
 	fs::remove_dir(name).map_or_else(|e| -i32::from(e), |()| 0)
 }
@@ -219,7 +247,7 @@ pub unsafe extern "C" fn sys_rmdir(name: *const c_char) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_stat(name: *const c_char, stat: *mut FileAttr) -> i32 {
-	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+	let name = try_path!(name);
 
 	match fs::read_stat(name) {
 		Ok(attr) => unsafe {
@@ -233,7 +261,7 @@ pub unsafe extern "C" fn sys_stat(name: *const c_char, stat: *mut FileAttr) -> i
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_lstat(name: *const c_char, stat: *mut FileAttr) -> i32 {
-	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+	let name = try_path!(name);
 
 	match fs::read_lstat(name) {
 		Ok(attr) => unsafe {
@@ -263,9 +291,7 @@ pub unsafe extern "C" fn sys_fstat(fd: RawFd, stat: *mut FileAttr) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_opendir(name: *const c_char) -> RawFd {
-	let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let name = try_path!(name);
 
 	fs::opendir(name).unwrap_or_else(|e| -i32::from(e))
 }
@@ -280,9 +306,7 @@ pub unsafe extern "C" fn sys_open(name: *const c_char, flags: i32, mode: u32) ->
 		return -i32::from(Errno::Inval);
 	};
 
-	let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let name = try_path!(name);
 
 	fs::open(name, flags, mode).unwrap_or_else(|e| -i32::from(e))
 }
@@ -338,9 +362,7 @@ pub extern "C" fn sys_fchdir(_fd: RawFd) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_chdir(path: *mut c_char) -> i32 {
-	let Ok(name) = unsafe { CStr::from_ptr(path) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let name = try_path!(path);
 
 	fs::set_cwd(name)
 		.map(|()| 0)
@@ -373,9 +395,7 @@ pub unsafe extern "C" fn sys_faccessat(
 		return -i32::from(Errno::Inval);
 	}
 
-	let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let name = try_path!(name);
 
 	let stat = if name.starts_with("/") || dirfd == AT_FDCWD {
 		if flags & AT_SYMLINK_NOFOLLOW != 0 {
@@ -402,9 +422,7 @@ pub unsafe extern "C" fn sys_access(name: *const c_char, flags: i32) -> i32 {
 		return -i32::from(Errno::Inval);
 	};
 
-	let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let name = try_path!(name);
 
 	match fs::read_lstat(name) {
 		Err(e) => -i32::from(e),
@@ -522,9 +540,7 @@ pub unsafe extern "C" fn sys_ftruncate(fd: RawFd, size: usize) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_truncate(path: *const c_char, size: usize) -> i32 {
-	let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str() else {
-		return -i32::from(Errno::Inval);
-	};
+	let path = try_path!(path);
 
 	fs::truncate(path, size).map_or_else(|e| -i32::from(e), |()| 0)
 }
