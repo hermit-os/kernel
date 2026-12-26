@@ -678,6 +678,50 @@ pub extern "C" fn sys_socket(domain: i32, type_: i32, protocol: i32) -> i32 {
 	-i32::from(Errno::Afnosupport)
 }
 
+/// Length of the part of a socket address that contains the address family.
+const SOCKADDR_MIN_LEN: socklen_t = core::mem::offset_of!(sockaddr, sa_data) as socklen_t;
+
+unsafe fn write_sockaddr<T>(
+	value: T,
+	addr: *mut sockaddr,
+	addrlen: *mut socklen_t,
+) -> crate::io::Result<()> {
+	let len = socklen_t::try_from(size_of::<T>()).unwrap();
+	// The application may pass misaligned pointers.
+	unsafe {
+		if addrlen.read_unaligned() < len {
+			return Err(Errno::Inval);
+		}
+		addr.cast::<T>().write_unaligned(value);
+		addrlen.write_unaligned(len);
+	}
+	Ok(())
+}
+
+/// Writes the address of `endpoint` to `addr`. `addrlen` contains the size of the buffer
+/// and is set to the size of the address.
+unsafe fn write_endpoint(
+	endpoint: Endpoint,
+	addr: *mut sockaddr,
+	addrlen: *mut socklen_t,
+) -> crate::io::Result<()> {
+	match endpoint {
+		#[cfg(feature = "net")]
+		Endpoint::Ip(endpoint) => match endpoint.addr {
+			IpAddress::Ipv4(_) => unsafe {
+				write_sockaddr(sockaddr_in::from(endpoint), addr, addrlen)
+			},
+			IpAddress::Ipv6(_) => unsafe {
+				write_sockaddr(sockaddr_in6::from(endpoint), addr, addrlen)
+			},
+		},
+		#[cfg(feature = "virtio-vsock")]
+		Endpoint::Vsock(endpoint) => unsafe {
+			write_sockaddr(sockaddr_vm::from(endpoint), addr, addrlen)
+		},
+	}
+}
+
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_accept(
@@ -691,56 +735,15 @@ pub unsafe extern "C" fn sys_accept(
 		|v| {
 			block_on(async { v.write().await.accept().await }, None).map_or_else(
 				|e| -i32::from(e),
-				#[cfg_attr(
-					not(any(feature = "net", feature = "virtio-vsock")),
-					expect(unused_variables)
-				)]
-				|(obj, endpoint)| match endpoint {
-					#[cfg(feature = "net")]
-					Endpoint::Ip(endpoint) => {
-						let new_fd = insert_object(obj).unwrap();
+				|(obj, endpoint)| {
+					let new_fd = insert_object(obj).unwrap();
 
-						if !addr.is_null() && !addrlen.is_null() {
-							let addrlen = unsafe { &mut *addrlen };
-
-							match endpoint.addr {
-								IpAddress::Ipv4(_) => {
-									if *addrlen >= u32::try_from(size_of::<sockaddr_in>()).unwrap()
-									{
-										let addr = unsafe { &mut *addr.cast() };
-										*addr = sockaddr_in::from(endpoint);
-										*addrlen = size_of::<sockaddr_in>().try_into().unwrap();
-									}
-								}
-								IpAddress::Ipv6(_) => {
-									if *addrlen >= u32::try_from(size_of::<sockaddr_in6>()).unwrap()
-									{
-										let addr = unsafe { &mut *addr.cast() };
-										*addr = sockaddr_in6::from(endpoint);
-										*addrlen = size_of::<sockaddr_in6>().try_into().unwrap();
-									}
-								}
-							}
-						}
-
-						new_fd
+					// The address is not written, if it does not fit.
+					if !addr.is_null() && !addrlen.is_null() {
+						let _ = unsafe { write_endpoint(endpoint, addr, addrlen) };
 					}
-					#[cfg(feature = "virtio-vsock")]
-					Endpoint::Vsock(endpoint) => {
-						let new_fd = insert_object(obj).unwrap();
 
-						if !addr.is_null() && !addrlen.is_null() {
-							let addrlen = unsafe { &mut *addrlen };
-
-							if *addrlen >= u32::try_from(size_of::<sockaddr_vm>()).unwrap() {
-								let addr = unsafe { &mut *addr.cast() };
-								*addr = sockaddr_vm::from(endpoint);
-								*addrlen = size_of::<sockaddr_vm>().try_into().unwrap();
-							}
-						}
-
-						new_fd
-					}
+					new_fd
 				},
 			)
 		},
@@ -767,6 +770,10 @@ pub unsafe extern "C" fn sys_bind(fd: RawFd, name: *const sockaddr, namelen: soc
 		return -i32::from(Errno::Destaddrreq);
 	}
 
+	if namelen < SOCKADDR_MIN_LEN {
+		return -i32::from(Errno::Inval);
+	}
+
 	let Ok(family) = (unsafe { Af::try_from((*name).sa_family) }) else {
 		return -i32::from(Errno::Inval);
 	};
@@ -780,7 +787,8 @@ pub unsafe extern "C" fn sys_bind(fd: RawFd, name: *const sockaddr, namelen: soc
 				if namelen < u32::try_from(size_of::<sockaddr_in>()).unwrap() {
 					return -i32::from(Errno::Inval);
 				}
-				let endpoint = IpListenEndpoint::from(unsafe { *name.cast::<sockaddr_in>() });
+				let endpoint =
+					IpListenEndpoint::from(unsafe { name.cast::<sockaddr_in>().read_unaligned() });
 				block_on(
 					async { v.write().await.bind(ListenEndpoint::Ip(endpoint)).await },
 					None,
@@ -792,7 +800,8 @@ pub unsafe extern "C" fn sys_bind(fd: RawFd, name: *const sockaddr, namelen: soc
 				if namelen < u32::try_from(size_of::<sockaddr_in6>()).unwrap() {
 					return -i32::from(Errno::Inval);
 				}
-				let endpoint = IpListenEndpoint::from(unsafe { *name.cast::<sockaddr_in6>() });
+				let endpoint =
+					IpListenEndpoint::from(unsafe { name.cast::<sockaddr_in6>().read_unaligned() });
 				block_on(
 					async { v.write().await.bind(ListenEndpoint::Ip(endpoint)).await },
 					None,
@@ -804,7 +813,9 @@ pub unsafe extern "C" fn sys_bind(fd: RawFd, name: *const sockaddr, namelen: soc
 				if namelen < u32::try_from(size_of::<sockaddr_vm>()).unwrap() {
 					return -i32::from(Errno::Inval);
 				}
-				let endpoint = VsockListenEndpoint::from(unsafe { *name.cast::<sockaddr_vm>() });
+				let endpoint = VsockListenEndpoint::from(unsafe {
+					name.cast::<sockaddr_vm>().read_unaligned()
+				});
 				block_on(
 					async { v.write().await.bind(ListenEndpoint::Vsock(endpoint)).await },
 					None,
@@ -819,7 +830,7 @@ pub unsafe extern "C" fn sys_bind(fd: RawFd, name: *const sockaddr, namelen: soc
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_connect(fd: RawFd, name: *const sockaddr, namelen: socklen_t) -> i32 {
-	if name.is_null() {
+	if name.is_null() || namelen < SOCKADDR_MIN_LEN {
 		return -i32::from(Errno::Inval);
 	}
 
@@ -833,21 +844,27 @@ pub unsafe extern "C" fn sys_connect(fd: RawFd, name: *const sockaddr, namelen: 
 			if namelen < u32::try_from(size_of::<sockaddr_in>()).unwrap() {
 				return -i32::from(Errno::Inval);
 			}
-			Endpoint::Ip(IpEndpoint::from(unsafe { *name.cast::<sockaddr_in>() }))
+			Endpoint::Ip(IpEndpoint::from(unsafe {
+				name.cast::<sockaddr_in>().read_unaligned()
+			}))
 		}
 		#[cfg(feature = "net")]
 		Af::Inet6 => {
 			if namelen < u32::try_from(size_of::<sockaddr_in6>()).unwrap() {
 				return -i32::from(Errno::Inval);
 			}
-			Endpoint::Ip(IpEndpoint::from(unsafe { *name.cast::<sockaddr_in6>() }))
+			Endpoint::Ip(IpEndpoint::from(unsafe {
+				name.cast::<sockaddr_in6>().read_unaligned()
+			}))
 		}
 		#[cfg(feature = "virtio-vsock")]
 		Af::Vsock => {
 			if namelen < u32::try_from(size_of::<sockaddr_vm>()).unwrap() {
 				return -i32::from(Errno::Inval);
 			}
-			Endpoint::Vsock(VsockEndpoint::from(unsafe { *name.cast::<sockaddr_vm>() }))
+			Endpoint::Vsock(VsockEndpoint::from(unsafe {
+				name.cast::<sockaddr_vm>().read_unaligned()
+			}))
 		}
 		_ => {
 			return -i32::from(Errno::Inval);
@@ -884,45 +901,8 @@ pub unsafe extern "C" fn sys_getsockname(
 				return -i32::from(Errno::Inval);
 			}
 
-			let addrlen = unsafe { &mut *addrlen };
-
-			match endpoint {
-				#[cfg(feature = "net")]
-				Endpoint::Ip(endpoint) => match endpoint.addr {
-					IpAddress::Ipv4(_) => {
-						if *addrlen >= u32::try_from(size_of::<sockaddr_in>()).unwrap() {
-							let addr = unsafe { &mut *addr.cast() };
-							*addr = sockaddr_in::from(endpoint);
-							*addrlen = size_of::<sockaddr_in>().try_into().unwrap();
-
-							0
-						} else {
-							-i32::from(Errno::Inval)
-						}
-					}
-					#[cfg(feature = "net")]
-					IpAddress::Ipv6(_) => {
-						if *addrlen >= u32::try_from(size_of::<sockaddr_in6>()).unwrap() {
-							let addr = unsafe { &mut *addr.cast() };
-							*addr = sockaddr_in6::from(endpoint);
-							*addrlen = size_of::<sockaddr_in6>().try_into().unwrap();
-
-							0
-						} else {
-							-i32::from(Errno::Inval)
-						}
-					}
-				},
-				#[cfg(feature = "virtio-vsock")]
-				Endpoint::Vsock(_) => {
-					if *addrlen >= u32::try_from(size_of::<sockaddr_vm>()).unwrap() {
-						warn!("unsupported device");
-						0
-					} else {
-						-i32::from(Errno::Inval)
-					}
-				}
-			}
+			unsafe { write_endpoint(endpoint, addr, addrlen) }
+				.map_or_else(|e| -i32::from(e), |()| 0)
 		},
 	)
 }
@@ -1012,50 +992,18 @@ pub unsafe extern "C" fn sys_getpeername(
 	obj.map_or_else(
 		|e| -i32::from(e),
 		|v| {
-			let Ok(Some(endpoint)) = block_on(async { v.read().await.getpeername().await }, None)
-			else {
-				return 0;
+			let endpoint = match block_on(async { v.read().await.getpeername().await }, None) {
+				Ok(Some(endpoint)) => endpoint,
+				Ok(None) => return -i32::from(Errno::Notconn),
+				Err(e) => return -i32::from(e),
 			};
 
 			if addr.is_null() || addrlen.is_null() {
 				return -i32::from(Errno::Inval);
 			}
 
-			let addrlen = unsafe { &mut *addrlen };
-
-			match endpoint {
-				#[cfg(feature = "net")]
-				Endpoint::Ip(endpoint) => match endpoint.addr {
-					IpAddress::Ipv4(_) => {
-						if *addrlen >= u32::try_from(size_of::<sockaddr_in>()).unwrap() {
-							let addr = unsafe { &mut *addr.cast() };
-							*addr = sockaddr_in::from(endpoint);
-							*addrlen = size_of::<sockaddr_in>().try_into().unwrap();
-						} else {
-							return -i32::from(Errno::Inval);
-						}
-					}
-					IpAddress::Ipv6(_) => {
-						if *addrlen >= u32::try_from(size_of::<sockaddr_in6>()).unwrap() {
-							let addr = unsafe { &mut *addr.cast() };
-							*addr = sockaddr_in6::from(endpoint);
-							*addrlen = size_of::<sockaddr_in6>().try_into().unwrap();
-						} else {
-							return -i32::from(Errno::Inval);
-						}
-					}
-				},
-				#[cfg(feature = "virtio-vsock")]
-				Endpoint::Vsock(_) => {
-					if *addrlen >= u32::try_from(size_of::<sockaddr_vm>()).unwrap() {
-						warn!("unsupported device");
-					} else {
-						return -i32::from(Errno::Inval);
-					}
-				}
-			}
-
-			0
+			unsafe { write_endpoint(endpoint, addr, addrlen) }
+				.map_or_else(|e| -i32::from(e), |()| 0)
 		},
 	)
 }
@@ -1114,7 +1062,7 @@ pub unsafe extern "C" fn sys_sendto(
 	addr: *const sockaddr,
 	addr_len: socklen_t,
 ) -> isize {
-	if addr.is_null() || addr_len == 0 {
+	if addr.is_null() || addr_len < SOCKADDR_MIN_LEN {
 		return (-i32::from(Errno::Inval)).try_into().unwrap();
 	}
 
@@ -1130,7 +1078,7 @@ pub unsafe extern "C" fn sys_sendto(
 				}
 
 				Some(Endpoint::Ip(IpEndpoint::from(unsafe {
-					*(addr.cast::<sockaddr_in>())
+					addr.cast::<sockaddr_in>().read_unaligned()
 				})))
 			} else if sa_family == Af::Inet6 {
 				if addr_len < u32::try_from(size_of::<sockaddr_in6>()).unwrap() {
@@ -1138,7 +1086,7 @@ pub unsafe extern "C" fn sys_sendto(
 				}
 
 				Some(Endpoint::Ip(IpEndpoint::from(unsafe {
-					*(addr.cast::<sockaddr_in6>())
+					addr.cast::<sockaddr_in6>().read_unaligned()
 				})))
 			} else {
 				None
@@ -1186,39 +1134,11 @@ pub unsafe extern "C" fn sys_recvfrom(
 			block_on(async { v.read().await.recvfrom(slice).await }, None).map_or_else(
 				|e| isize::try_from(-i32::from(e)).unwrap(),
 				|(len, endpoint)| {
-					if !addr.is_null() && !addrlen.is_null() {
-						#[allow(unused_variables)]
-						let addrlen = unsafe { &mut *addrlen };
-
-						match endpoint {
-							#[cfg(feature = "net")]
-							Endpoint::Ip(endpoint) => match endpoint.addr {
-								IpAddress::Ipv4(_) => {
-									if *addrlen >= u32::try_from(size_of::<sockaddr_in>()).unwrap()
-									{
-										let addr = unsafe { &mut *addr.cast() };
-										*addr = sockaddr_in::from(endpoint);
-										*addrlen = size_of::<sockaddr_in>().try_into().unwrap();
-									} else {
-										return (-i32::from(Errno::Inval)).try_into().unwrap();
-									}
-								}
-								IpAddress::Ipv6(_) => {
-									if *addrlen >= u32::try_from(size_of::<sockaddr_in6>()).unwrap()
-									{
-										let addr = unsafe { &mut *addr.cast() };
-										*addr = sockaddr_in6::from(endpoint);
-										*addrlen = size_of::<sockaddr_in6>().try_into().unwrap();
-									} else {
-										return (-i32::from(Errno::Inval)).try_into().unwrap();
-									}
-								}
-							},
-							#[cfg(feature = "virtio-vsock")]
-							_ => {
-								return (-i32::from(Errno::Inval)).try_into().unwrap();
-							}
-						}
+					if !addr.is_null()
+						&& !addrlen.is_null()
+						&& let Err(e) = unsafe { write_endpoint(endpoint, addr, addrlen) }
+					{
+						return isize::try_from(-i32::from(e)).unwrap();
 					}
 
 					len.try_into().unwrap()
