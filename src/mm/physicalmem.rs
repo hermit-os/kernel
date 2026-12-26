@@ -20,6 +20,36 @@ pub(crate) const FRAME_SIZE: usize = BasePageSize::SIZE as usize;
 static PHYSICAL_FRAMES: InterruptTicketMutex<FrameBitmap<'static>> =
 	InterruptTicketMutex::new(FrameBitmap::empty());
 
+/// Identity maps `frame_range` before [`PHYSICAL_FRAMES`] is set up.
+///
+/// The page tables are allocated from frames in the kernel image, which are already mapped, since
+/// they cannot come from [`PHYSICAL_FRAMES`] yet. With 4 KiB pages on aarch64, the frames suffice for
+/// a bitmap of at least 8 MiB, which manages 256 GiB of memory.
+#[cfg(feature = "hermit-entry")]
+unsafe fn boot_identity_map(frame_range: PageRange) {
+	const FRAMES: usize = 8;
+	/// The frames span at most two blocks.
+	const BITMAP_WORDS: usize = 17;
+
+	#[repr(C, align(4096))]
+	struct BootFrames([[u8; FRAME_SIZE]; FRAMES]);
+
+	static mut BOOT_FRAMES: BootFrames = BootFrames([[0; FRAME_SIZE]; FRAMES]);
+	static mut BOOT_FRAMES_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+
+	let frames =
+		PageRange::from_start_len((&raw mut BOOT_FRAMES).addr(), size_of::<BootFrames>()).unwrap();
+	assert!(FrameBitmap::required_words(frames) <= BITMAP_WORDS);
+	let storage = unsafe {
+		slice::from_raw_parts_mut((&raw mut BOOT_FRAMES_BITMAP).cast::<u64>(), BITMAP_WORDS)
+	};
+	let mut bitmap = FrameBitmap::new(frames, storage);
+	bitmap.deallocate(frames);
+	*PHYSICAL_FRAMES.lock() = bitmap;
+
+	identity_map_range(frame_range);
+}
+
 pub struct FrameAlloc;
 
 impl FrameAlloc {
@@ -75,37 +105,43 @@ impl fmt::Display for FrameAlloc {
 pub type FrameBox = PageRangeBox<FrameAlloc>;
 
 #[cfg(feature = "hermit-entry")]
-pub unsafe fn map_frame_range(frame_range: PageRange) {
-	use crate::arch::mm::paging::PageTableEntryFlags;
-
-	cfg_select! {
-		target_arch = "aarch64" => {
-			type IdentityPageSize = BasePageSize;
-		}
-		target_arch = "riscv64" => {
-			type IdentityPageSize = HugePageSize;
-		}
-		target_arch = "x86_64" => {
-			type IdentityPageSize = LargePageSize;
-		}
+cfg_select! {
+	target_arch = "aarch64" => {
+		type IdentityPageSize = BasePageSize;
 	}
+	target_arch = "riscv64" => {
+		type IdentityPageSize = HugePageSize;
+	}
+	target_arch = "x86_64" => {
+		type IdentityPageSize = LargePageSize;
+	}
+}
 
-	let start = frame_range
-		.start()
-		.align_down(IdentityPageSize::SIZE.try_into().unwrap());
-	let end = frame_range
-		.end()
-		.align_up(IdentityPageSize::SIZE.try_into().unwrap());
+/// Returns the [`IdentityPageSize`] aligned range containing `frame_range`.
+#[cfg(feature = "hermit-entry")]
+fn identity_pages(frame_range: PageRange) -> core::ops::Range<usize> {
+	let page_size = IdentityPageSize::SIZE.try_into().unwrap();
+	frame_range.start().align_down(page_size)..frame_range.end().align_up(page_size)
+}
 
-	(start..end)
+#[cfg(feature = "hermit-entry")]
+fn identity_map_range(frame_range: PageRange) {
+	identity_pages(frame_range)
 		.step_by(IdentityPageSize::SIZE.try_into().unwrap())
 		.map(|addr| PhysAddr::new(addr.try_into().unwrap()))
 		.for_each(paging::identity_map::<IdentityPageSize>);
+}
+
+#[cfg(feature = "hermit-entry")]
+pub unsafe fn map_frame_range(frame_range: PageRange) {
+	use crate::arch::mm::paging::PageTableEntryFlags;
+
+	identity_map_range(frame_range);
 
 	// Map the physical memory again if DeviceAlloc operates at an offset
 	if DeviceAlloc.phys_offset() != VirtAddr::zero() {
 		let flags = PageTableEntryFlags::normal();
-		(start..end)
+		identity_pages(frame_range)
 			.step_by(IdentityPageSize::SIZE.try_into().unwrap())
 			.for_each(|addr| {
 				let phys_addr = PhysAddr::new(addr.try_into().unwrap());
@@ -218,8 +254,6 @@ unsafe fn detect_from_start_info() -> usize {
 	let bitmap_size = (bitmap_words * size_of::<u64>()).align_up(FRAME_SIZE);
 
 	// The bitmap is placed in the lowest free memory.
-	// We assume this memory is already mapped, or that no new pagetables are
-	// required during the setup.
 	let bitmap_range = free_ranges()
 		.filter_map(|range| {
 			PageRange::from_start_len(range.start(), bitmap_size)
@@ -230,8 +264,12 @@ unsafe fn detect_from_start_info() -> usize {
 		.unwrap();
 	debug!("Frame bitmap: {bitmap_range:#x?}");
 
-	// We have to assume working identity mapping here, as the `DeviceAlloc` mapping is
-	// only established by `map_frame_range` below, which requires the bitmap.
+	// The `DeviceAlloc` mapping is only established by `map_frame_range` below, which requires
+	// the bitmap, so we identity map the bitmap first.
+	#[cfg(feature = "hermit-entry")]
+	unsafe {
+		boot_identity_map(bitmap_range);
+	}
 	let storage = unsafe {
 		let ptr = ptr::with_exposed_provenance_mut::<u64>(bitmap_range.start());
 		slice::from_raw_parts_mut(ptr, bitmap_words)
