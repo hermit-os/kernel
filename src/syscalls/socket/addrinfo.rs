@@ -523,7 +523,8 @@ fn resolve(
 	} else {
 		None
 	};
-	let ipv6_results = ipv6_query.map(|query| block_on(get_query_result(query), None));
+	let ipv6_results =
+		ipv6_query.map(|query| query_result(block_on(get_query_result(query), None)));
 	let ipv6_results = try_io!(ipv6_results.transpose()).unwrap_or_default();
 	let mut ipv6_results = ipv6_results
 		.into_iter()
@@ -539,7 +540,8 @@ fn resolve(
 	} else {
 		None
 	};
-	let ipv4_results = ipv4_query.map(|query| block_on(get_query_result(query), None));
+	let ipv4_results =
+		ipv4_query.map(|query| query_result(block_on(get_query_result(query), None)));
 	let ipv4_results = try_io!(ipv4_results.transpose()).unwrap_or_default();
 	let mut ipv4_results = ipv4_results
 		.into_iter()
@@ -558,6 +560,22 @@ fn resolve(
 
 	ipv4_results.append(&mut ipv6_results);
 	Ok(ipv4_results)
+}
+
+/// Returns the addresses of a finished DNS query.
+///
+/// smoltcp fails a query whose response has no address of the requested type,
+/// just like a query for a name that does not exist. Many names only have IPv4
+/// (or only IPv6) addresses, so this must not fail the whole lookup. If no
+/// query finds an address, `sys_getaddrinfo` reports `EAI_NONAME`.
+#[cfg(feature = "dns")]
+fn query_result(
+	result: crate::io::Result<Vec<smoltcp::wire::IpAddress>>,
+) -> crate::io::Result<Vec<smoltcp::wire::IpAddress>> {
+	match result {
+		Err(crate::errno::Errno::Noent) => Ok(Vec::new()),
+		result => result,
+	}
 }
 
 #[hermit_macro::system]
