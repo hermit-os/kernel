@@ -70,8 +70,10 @@ impl Semaphore {
 		let backoff = Backoff::new();
 		let core_scheduler = core_scheduler();
 
-		let wakeup_time =
-			time.map(|ms| crate::arch::kernel::processor::get_timer_ticks() + ms * 1000);
+		let wakeup_time = time.map(|ms| {
+			crate::arch::kernel::processor::get_timer_ticks()
+				.saturating_add(ms.saturating_mul(1000))
+		});
 
 		// Loop until we have acquired the semaphore.
 		loop {

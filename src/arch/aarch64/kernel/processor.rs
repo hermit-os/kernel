@@ -341,7 +341,7 @@ fn __set_oneshot_timer(wakeup_time: Option<u64>) {
 
 	// wt is the absolute wakeup time in microseconds based on processor::get_timer_ticks.
 	let freq: u64 = CPU_FREQUENCY.get().into(); // frequency in KHz
-	let deadline = BOOT_COUNTER.get().unwrap() + wt * freq / 1000;
+	let deadline = BOOT_COUNTER.get().unwrap() + wt.saturating_mul(freq) / 1000;
 
 	CNTV_CVAL_EL0.set(deadline);
 	CNTV_CTL_EL0.write(CNTV_CTL_EL0::ENABLE::SET);
