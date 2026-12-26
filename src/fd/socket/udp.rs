@@ -25,7 +25,7 @@ fn get_ephemeral_port() -> u16 {
 	static LOCAL_ENDPOINT_LOCK: SpinMutex<u16> = SpinMutex::new(49152);
 
 	let mut guard = LOCAL_ENDPOINT_LOCK.lock();
-	*guard += 1;
+	*guard = guard.wrapping_add(1);
 	if *guard == 0 {
 		*guard = 1024;
 	}
