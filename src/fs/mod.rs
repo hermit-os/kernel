@@ -461,27 +461,55 @@ pub fn read_lstat(name: &str) -> io::Result<FileAttr> {
 	})
 }
 
+/// Appends `path` to the absolute path `base`, resolving `.` and `..`
+/// components and empty components from repeated slashes.
+///
+/// `..` at the root stays at the root. The result is absolute and has no
+/// trailing slash, except for the root itself.
+fn push_normalized(base: &mut String, path: &str) {
+	for component in path.split('/') {
+		match component {
+			"" | "." => {}
+			".." => {
+				let parent = base.rfind('/').unwrap_or(0);
+				base.truncate(parent);
+			}
+			_ => {
+				base.push('/');
+				base.push_str(component);
+			}
+		}
+	}
+
+	if base.is_empty() {
+		base.push('/');
+	}
+}
+
+/// Returns `path` as a normalized absolute path, see [`push_normalized`].
+///
+/// A relative `path` is resolved against `cwd`.
+fn normalize_path(cwd: Option<&str>, path: &str) -> io::Result<String> {
+	let mut normalized = String::with_capacity(cwd.map_or(0, str::len) + path.len() + 1);
+	if !path.starts_with('/') {
+		// Relative path with no CWD, this is weird/impossible
+		let cwd = cwd.ok_or(Errno::Badf)?;
+		push_normalized(&mut normalized, cwd);
+		if normalized == "/" {
+			normalized.clear();
+		}
+	}
+	push_normalized(&mut normalized, path);
+	Ok(normalized)
+}
+
 fn with_relative_filename<F, T>(name: &str, callback: F) -> io::Result<T>
 where
 	F: FnOnce(&str) -> io::Result<T>,
 {
-	if name.starts_with("/") {
-		return callback(name);
-	}
-
 	let path = {
 		let cwd = WORKING_DIRECTORY.lock();
-
-		let Some(cwd) = cwd.as_ref() else {
-			// Relative path with no CWD, this is weird/impossible
-			return Err(Errno::Badf);
-		};
-
-		let mut path = String::with_capacity(cwd.len() + name.len() + 1);
-		path.push_str(cwd);
-		path.push('/');
-		path.push_str(name);
-		path
+		normalize_path(cwd.as_deref(), name)?
 	};
 
 	callback(&path)
@@ -542,13 +570,7 @@ pub fn set_cwd(cwd: &str) -> io::Result<()> {
 	// TODO: check that the directory exists and that permission flags are correct
 
 	let mut working_dir = WORKING_DIRECTORY.lock();
-	if cwd.starts_with("/") {
-		*working_dir = Some(cwd.to_owned());
-	} else {
-		let working_dir = working_dir.as_mut().ok_or(Errno::Badf)?;
-		working_dir.push('/');
-		working_dir.push_str(cwd);
-	}
+	*working_dir = Some(normalize_path(working_dir.as_deref(), cwd)?);
 
 	Ok(())
 }
@@ -702,4 +724,36 @@ pub(crate) fn sync() -> io::Result<()> {
 	vfat::sync()?;
 
 	Ok(())
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn normalize_relative_path() {
+		assert_eq!(normalize_path(Some("/tmp"), "a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(Some("/tmp"), "./a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(Some("/tmp"), "a/./b/").unwrap(), "/tmp/a/b");
+		assert_eq!(normalize_path(Some("/tmp"), "a//b").unwrap(), "/tmp/a/b");
+		assert_eq!(normalize_path(Some("/tmp"), "../a").unwrap(), "/a");
+		assert_eq!(normalize_path(Some("/tmp"), "a/../b").unwrap(), "/tmp/b");
+		assert_eq!(normalize_path(Some("/tmp"), ".").unwrap(), "/tmp");
+		assert_eq!(normalize_path(Some("/tmp"), "..").unwrap(), "/");
+		assert_eq!(normalize_path(Some("/"), "a").unwrap(), "/a");
+		assert_eq!(normalize_path(Some("/tmp/x/.."), "a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(None, "a"), Err(Errno::Badf));
+	}
+
+	#[test]
+	fn normalize_absolute_path() {
+		assert_eq!(normalize_path(None, "/").unwrap(), "/");
+		assert_eq!(normalize_path(None, "/tmp/a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(None, "/tmp/./a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(None, "//tmp//a/").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(None, "/tmp/b/../a").unwrap(), "/tmp/a");
+		assert_eq!(normalize_path(None, "/../tmp").unwrap(), "/tmp");
+		assert_eq!(normalize_path(None, "/..").unwrap(), "/");
+		assert_eq!(normalize_path(Some("/x"), "/tmp").unwrap(), "/tmp");
+	}
 }
