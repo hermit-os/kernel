@@ -7,8 +7,8 @@ use crate::time::timespec;
 /// Like `synch::futex_wait`, but does extra sanity checks and takes a `timespec`.
 ///
 /// Returns -EINVAL if
-/// * `address` is null
-/// * `timeout` is negative
+/// * `address` is null or misaligned
+/// * `timeout` is negative or misaligned
 /// * `flags` contains unknown flags
 #[hermit_macro::system]
 #[unsafe(no_mangle)]
@@ -18,7 +18,7 @@ pub unsafe extern "C" fn sys_futex_wait(
 	timeout: *const timespec,
 	flags: u32,
 ) -> i32 {
-	if address.is_null() {
+	if address.is_null() || !address.is_aligned() || !timeout.is_aligned() {
 		return -i32::from(Errno::Inval);
 	}
 
