@@ -465,11 +465,18 @@ pub(crate) trait ObjectInterface: Sync + Send {
 		Ok(None)
 	}
 
-	/// Receive a message from a socket
+	/// Receive a message from a socket. It stays in the queue if `peek` is set.
 	#[cfg(any(feature = "net", feature = "virtio-vsock"))]
-	async fn recvfrom(&self, buf: &mut [u8]) -> io::Result<(usize, Endpoint)> {
-		let _buf = buf;
+	async fn recvfrom(&self, buf: &mut [u8], peek: bool) -> io::Result<(usize, Endpoint)> {
+		let _ = (buf, peek);
 		Err(Errno::Nosys)
+	}
+
+	/// Like `read`, but the data stay in the queue of the socket
+	#[cfg(any(feature = "net", feature = "virtio-vsock"))]
+	async fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+		let _ = buf;
+		Err(Errno::Opnotsupp)
 	}
 
 	/// Send a message from a socket

@@ -87,6 +87,45 @@ impl Socket {
 		wake_network_waker();
 		r
 	}
+
+	/// Receives data into `buf`. The data stay in the queue if `peek` is set.
+	async fn receive(&self, buf: &mut [u8], peek: bool) -> io::Result<usize> {
+		future::poll_fn(|cx| {
+			self.with(|socket| {
+				let state = socket.state();
+				match state {
+					tcp::State::Closed => Poll::Ready(Ok(0)),
+					tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
+					_ => {
+						if socket.can_recv() {
+							let result = if peek {
+								socket.peek_slice(buf)
+							} else {
+								socket.recv_slice(buf)
+							};
+							Poll::Ready(result.map_err(|_| Errno::Io))
+						} else if matches!(
+							state,
+							tcp::State::CloseWait
+								| tcp::State::Closing
+								| tcp::State::LastAck
+								| tcp::State::TimeWait
+						) {
+							// The peer has closed its sending half and no data are left
+							// in the receive buffer => return 0 to signal EOF
+							Poll::Ready(Ok(0))
+						} else if self.is_nonblocking {
+							Poll::Ready(Err(Errno::Again))
+						} else {
+							socket.register_recv_waker(cx.waker());
+							Poll::Pending
+						}
+					}
+				}
+			})
+		})
+		.await
+	}
 }
 
 impl ObjectInterface for Socket {
@@ -170,36 +209,11 @@ impl ObjectInterface for Socket {
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-		future::poll_fn(|cx| {
-			self.with(|socket| {
-				let state = socket.state();
-				match state {
-					tcp::State::Closed => Poll::Ready(Ok(0)),
-					tcp::State::Listen => Poll::Ready(Err(Errno::Io)),
-					_ => {
-						if socket.can_recv() {
-							Poll::Ready(socket.recv_slice(buf).map_err(|_| Errno::Io))
-						} else if matches!(
-							state,
-							tcp::State::CloseWait
-								| tcp::State::Closing
-								| tcp::State::LastAck
-								| tcp::State::TimeWait
-						) {
-							// The peer has closed its sending half and no data are left
-							// in the receive buffer => return 0 to signal EOF
-							Poll::Ready(Ok(0))
-						} else if self.is_nonblocking {
-							Poll::Ready(Err(Errno::Again))
-						} else {
-							socket.register_recv_waker(cx.waker());
-							Poll::Pending
-						}
-					}
-				}
-			})
-		})
-		.await
+		self.receive(buf, false).await
+	}
+
+	async fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+		self.receive(buf, true).await
 	}
 
 	async fn write(&self, buf: &[u8]) -> io::Result<usize> {

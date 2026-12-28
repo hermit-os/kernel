@@ -296,6 +296,67 @@ fn connect_refused(addr: SocketAddr) -> io::Result<()> {
 	Ok(())
 }
 
+/// Peeking returns the data without removing them from the receive queue.
+fn peek_tcp(addr: SocketAddr) -> io::Result<()> {
+	let mut buf = [0u8; 32];
+	let listener = TcpListener::bind(addr)?;
+	let mut client = TcpStream::connect(addr)?;
+	let (mut socket, _) = listener.accept()?;
+	client.write_all(TO_SEND)?;
+	assert_eq!(socket.peek(&mut buf[..5])?, 5);
+	assert_eq!(&buf[..5], &TO_SEND[..5]);
+	let mut data = [0u8; TO_SEND.len()];
+	socket.read_exact(&mut data)?;
+	assert_eq!(&data, TO_SEND);
+	socket.set_nonblocking(true)?;
+	let err = socket.peek(&mut buf).unwrap_err();
+	assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+	eprintln!("TCP peek on {addr}: ok");
+	Ok(())
+}
+
+/// Peeking returns the datagram without removing it from the receive queue.
+fn peek_udp(addr: SocketAddr) -> io::Result<()> {
+	let mut buf = [0u8; 32];
+	let receiver = UdpSocket::bind(addr)?;
+	let sender = UdpSocket::bind(SocketAddr::new(addr.ip(), addr.port() + 1))?;
+	let from = sender.local_addr()?;
+	sender.send_to(b"first", addr)?;
+	sender.send_to(b"second", addr)?;
+	assert_eq!(receiver.peek_from(&mut buf)?, (5, from));
+	assert_eq!(receiver.peek_from(&mut buf[..2])?, (2, from));
+	assert_eq!(receiver.peek(&mut buf)?, 5);
+	assert_eq!(receiver.recv_from(&mut buf)?, (5, from));
+	assert_eq!(&buf[..5], b"first");
+	assert_eq!(receiver.recv(&mut buf)?, 6);
+	assert_eq!(&buf[..6], b"second");
+	receiver.set_nonblocking(true)?;
+	let err = receiver.peek_from(&mut buf).unwrap_err();
+	assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+	#[cfg(target_os = "hermit")]
+	{
+		// Flags are not ignored.
+		let ret = unsafe {
+			hermit_abi::recvfrom(
+				receiver.as_raw_fd(),
+				buf.as_mut_ptr(),
+				buf.len(),
+				0x4000,
+				std::ptr::null_mut(),
+				std::ptr::null_mut(),
+			)
+		};
+		assert!(ret < 0);
+		let err = io::Error::last_os_error();
+		assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+	}
+
+	eprintln!("UDP peek on {addr}: ok");
+	Ok(())
+}
+
 fn main() -> io::Result<()> {
 	for addr in [
 		SocketAddr::from((Ipv4Addr::LOCALHOST, 9975)),
@@ -334,6 +395,14 @@ fn main() -> io::Result<()> {
 		SocketAddr::from((Ipv6Addr::LOCALHOST, 9977)),
 	] {
 		read_vectored(addr)?;
+	}
+
+	for addr in [
+		SocketAddr::from((Ipv4Addr::LOCALHOST, 9990)),
+		SocketAddr::from((Ipv6Addr::LOCALHOST, 9990)),
+	] {
+		peek_udp(addr)?;
+		peek_tcp(addr)?;
 	}
 
 	for (addr, local) in [
