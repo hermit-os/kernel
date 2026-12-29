@@ -1958,6 +1958,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermit-abi"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc8cea5593beb2b71aeb55c5c34058d9ca81c2a6abef9b2fc2d32254e99cb5cd"
+
+[[package]]
 name = "hermit-entry"
 version = "0.10.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2466,7 +2472,7 @@ version = "0.0.0"
 dependencies = [
  "hermit",
  "hermit-abi 0.6.0",
- "socket2 0.5.9",
+ "socket2",
 ]
 
 [[package]]
@@ -2591,8 +2597,7 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+source = "git+https://github.com/hermit-os/mio.git?branch=fix%2Fpoll-lost-wakeup#7d2a95401a664f2c3c802d24a4062c87e134294c"
 dependencies = [
  "libc",
  "log",
@@ -3817,20 +3822,10 @@ dependencies = [
 
 [[package]]
 name = "socket2"
-version = "0.5.9"
-source = "git+https://github.com/hermit-os/socket2.git?branch=v0.5.x#2bb3d15b3cf7b3ec7a89852e1605f4a987e00d03"
-dependencies = [
- "hermit-abi 0.5.3",
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+source = "git+https://github.com/hermit-os/socket2.git?branch=v0.6.x#2ebd2b9b7deb78646ecad6cc440562402e3d9657"
 dependencies = [
+ "hermit-abi 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "libc",
  "windows-sys 0.61.2",
 ]
@@ -4114,15 +4109,14 @@ checksum = "8d2d250f87fb3fb6f225c907cf54381509f47b40b74b1d1f12d2dccbc915bdfe"
 [[package]]
 name = "tokio"
 version = "1.55.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
+source = "git+https://github.com/hermit-os/tokio.git?branch=v%2Ftokio-1.55.1#de5626c7dd7b54ea6bb6ae90b731eef47ce3cf21"
 dependencies = [
  "bytes",
  "libc",
  "mio",
  "parking_lot",
  "pin-project-lite",
- "socket2 0.6.7",
+ "socket2",
  "tokio-macros",
  "windows-link 0.101.0",
 ]
@@ -5195,8 +5189,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "tokio"
-version = "1.45.0"
-source = "git+https://github.com/hermit-os/tokio.git?branch=v%2Ftokio-1.45.0#0e86dc7f13d850f579049761dc2d28eebcc2bf1c"

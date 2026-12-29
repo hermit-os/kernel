@@ -3,7 +3,7 @@ name = "loopback"
 edition = "2021"
 
 [dependencies]
-socket2 = "0.5"
+socket2 = "0.6"
 
 [target.'cfg(target_os = "hermit")'.dependencies]
 hermit = { path = "../../crates/hermit", default-features = false }
