@@ -1173,7 +1173,8 @@ impl ObjectInterface for VirtioFsDirectoryHandle {
 			error!("Invalid offset for directory lseek ({offset})");
 			return Err(Errno::Inval);
 		}
-		*self.read_position.lock().await = offset as usize;
+		let index = usize::try_from(offset).map_err(|_| Errno::Inval)?;
+		*self.read_position.lock().await = index;
 		Ok(offset)
 	}
 }

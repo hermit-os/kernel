@@ -654,8 +654,9 @@ pub extern "C" fn sys_fcntl(fd: RawFd, cmd: i32, arg: i32) -> i32 {
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_lseek(fd: RawFd, offset: isize, whence: i32) -> isize {
-	let whence = u8::try_from(whence).unwrap();
-	let whence = SeekWhence::try_from(whence).unwrap();
+	let Ok(Ok(whence)) = u8::try_from(whence).map(SeekWhence::try_from) else {
+		return isize::try_from(-i32::from(Errno::Inval)).unwrap();
+	};
 	fd::lseek(fd, offset, whence).unwrap_or_else(|e| isize::try_from(-i32::from(e)).unwrap())
 }
 
