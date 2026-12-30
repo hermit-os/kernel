@@ -74,23 +74,43 @@ pub unsafe extern "C" fn sys_realloc(
 	align: usize,
 	new_size: usize,
 ) -> *mut u8 {
-	unsafe {
-		let layout_res = Layout::from_size_align(size, align);
-		if layout_res.is_err() || size == 0 || new_size == 0 {
-			warn!(
-				"__sys_realloc called with ptr {ptr:p}, size {size:#x}, align {align:#x}, new_size {new_size:#x} is an invalid layout!"
-			);
-			return ptr::null_mut();
-		}
-		let layout = layout_res.unwrap();
-		let new_ptr = ALLOCATOR.realloc(ptr, layout, new_size);
+	let layout = Layout::from_size_align(size, align);
+	let new_layout = Layout::from_size_align(new_size, align);
+	let (Ok(layout), Ok(_)) = (layout, new_layout) else {
+		warn!(
+			"__sys_realloc called with ptr {ptr:p}, size {size:#x}, align {align:#x}, new_size {new_size:#x} is an invalid layout!"
+		);
+		return ptr::null_mut();
+	};
+	if ptr.is_null() || size == 0 || new_size == 0 {
+		warn!(
+			"__sys_realloc called with ptr {ptr:p}, size {size:#x}, align {align:#x}, new_size {new_size:#x} is invalid!"
+		);
+		return ptr::null_mut();
+	}
 
-		if new_ptr.is_null() {
-			debug!(
-				"__sys_realloc failed to resize ptr {ptr:p} with size {size:#x}, align {align:#x}, new_size {new_size:#x} !"
-			);
-		}
-		new_ptr
+	let new_ptr = unsafe { ALLOCATOR.realloc(ptr, layout, new_size) };
+
+	if new_ptr.is_null() {
+		debug!(
+			"__sys_realloc failed to resize ptr {ptr:p} with size {size:#x}, align {align:#x}, new_size {new_size:#x} !"
+		);
+	}
+	new_ptr
+}
+
+unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize) {
+	let Ok(layout) = Layout::from_size_align(size, align) else {
+		warn!("Deallocating {ptr:p} with size {size:#x}, align {align:#x} is an invalid layout!");
+		return;
+	};
+	if ptr.is_null() || size == 0 {
+		warn!("Deallocating {ptr:p} with size {size:#x}, align {align:#x} is invalid!");
+		return;
+	}
+
+	unsafe {
+		ALLOCATOR.dealloc(ptr, layout);
 	}
 }
 
@@ -103,21 +123,12 @@ pub unsafe extern "C" fn sys_realloc(
 /// ToDO: verify if the same values for size and align always lead to the same layout
 ///
 /// # Errors
-/// May panic if debug assertions are enabled and invalid parameters `size` or `align` where passed.
+/// Does nothing if `ptr` is null or if `size` and `align` are not a valid layout.
 #[hermit_macro::system]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_dealloc(ptr: *mut u8, size: usize, align: usize) {
 	unsafe {
-		let layout_res = Layout::from_size_align(size, align);
-		if layout_res.is_err() || size == 0 {
-			warn!(
-				"__sys_dealloc called with size {size:#x}, align {align:#x} is an invalid layout!"
-			);
-			debug_assert!(layout_res.is_err(), "__sys_dealloc error: Invalid layout");
-			debug_assert_ne!(size, 0, "__sys_dealloc error: size cannot be 0");
-		}
-		let layout = layout_res.unwrap();
-		ALLOCATOR.dealloc(ptr, layout);
+		dealloc(ptr, size, align);
 	}
 }
 
@@ -125,13 +136,6 @@ pub unsafe extern "C" fn sys_dealloc(ptr: *mut u8, size: usize, align: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_free(ptr: *mut u8, size: usize, align: usize) {
 	unsafe {
-		let layout_res = Layout::from_size_align(size, align);
-		if layout_res.is_err() || size == 0 {
-			warn!("__sys_free called with size {size:#x}, align {align:#x} is an invalid layout!");
-			debug_assert!(layout_res.is_err(), "__sys_free error: Invalid layout");
-			debug_assert_ne!(size, 0, "__sys_free error: size cannot be 0");
-		}
-		let layout = layout_res.unwrap();
-		ALLOCATOR.dealloc(ptr, layout);
+		dealloc(ptr, size, align);
 	}
 }
