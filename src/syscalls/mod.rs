@@ -745,7 +745,8 @@ pub(crate) enum DirentFormat {
 impl DirentFormat {
 	/// Writes one directory entry into `buf` at `offset`.
 	///
-	/// Returns the offset of the next entry or [`None`] if the entry does not fit into `buf`.
+	/// Returns the offset of the next entry or [`None`] if the entry does not fit into `buf`
+	/// or its length does not fit into `d_reclen`.
 	pub(crate) fn write_entry(
 		self,
 		buf: &mut [MaybeUninit<u8>],
@@ -765,37 +766,31 @@ impl DirentFormat {
 			return None;
 		}
 
-		let d_reclen = entry_len.align_up(align).try_into().unwrap();
+		let d_reclen = u16::try_from(entry_len.align_up(align)).ok()?;
 
 		let entry_ptr = buf[offset].as_mut_ptr();
-		let name_ptr = match self {
-			Self::Dirent64 => {
-				let dirent = entry_ptr.cast::<Dirent64>();
-				unsafe {
-					dirent.write(Dirent64 {
-						d_ino,
-						d_off: 0,
-						d_reclen,
-						d_type,
-						d_name: PhantomData {},
-					});
-					(&raw mut (*dirent).d_name).cast::<u8>()
-				}
-			}
-			Self::PosixDent => {
-				let dirent = entry_ptr.cast::<PosixDent>();
-				unsafe {
-					dirent.write(PosixDent {
-						d_ino,
-						d_reclen,
-						d_type,
-						d_name: PhantomData {},
-					});
-					(&raw mut (*dirent).d_name).cast::<u8>()
-				}
-			}
-		};
+		// The buffer comes from the application and may be misaligned.
+		match self {
+			Self::Dirent64 => unsafe {
+				entry_ptr.cast::<Dirent64>().write_unaligned(Dirent64 {
+					d_ino,
+					d_off: 0,
+					d_reclen,
+					d_type,
+					d_name: PhantomData {},
+				});
+			},
+			Self::PosixDent => unsafe {
+				entry_ptr.cast::<PosixDent>().write_unaligned(PosixDent {
+					d_ino,
+					d_reclen,
+					d_type,
+					d_name: PhantomData {},
+				});
+			},
+		}
 		unsafe {
+			let name_ptr = entry_ptr.add(header_len).cast::<u8>();
 			name_ptr.copy_from_nonoverlapping(name.as_ptr(), name.len());
 			name_ptr.add(name.len()).write(0); // zero termination
 		}
@@ -824,7 +819,7 @@ impl DirentFormat {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_getdents64(fd: RawFd, dirp: *mut Dirent64, count: usize) -> i64 {
 	debug!("getdents for fd {fd:?} - count: {count}");
-	if dirp.is_null() || count == 0 {
+	if dirp.is_null() || count == 0 || count > isize::MAX as usize {
 		return (-i32::from(Errno::Inval)).into();
 	}
 
@@ -872,7 +867,7 @@ pub unsafe extern "C" fn sys_posix_getdents(
 ) -> isize {
 	debug!("posix_getdents for fd {fd:?} - nbyte: {nbyte}, flags: {flags}");
 	// POSIX doesn't define any mandatory flags as of now
-	if buf.is_null() || nbyte == 0 || flags != 0 {
+	if buf.is_null() || nbyte == 0 || nbyte > isize::MAX as usize || flags != 0 {
 		return isize::try_from(-i32::from(Errno::Inval)).unwrap();
 	}
 
