@@ -216,16 +216,24 @@ pub unsafe extern "C" fn sys_rmdir(name: *const c_char) -> i32 {
 	fs::remove_dir(name).map_or_else(|e| -i32::from(e), |()| 0)
 }
 
+unsafe fn write_stat(stat: *mut FileAttr, attr: FileAttr) -> i32 {
+	if stat.is_null() || !stat.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
+
+	unsafe {
+		stat.write(attr);
+	}
+	0
+}
+
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_stat(name: *const c_char, stat: *mut FileAttr) -> i32 {
 	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
 
 	match fs::read_stat(name) {
-		Ok(attr) => unsafe {
-			*stat = attr;
-			0
-		},
+		Ok(attr) => unsafe { write_stat(stat, attr) },
 		Err(e) => -i32::from(e),
 	}
 }
@@ -236,10 +244,7 @@ pub unsafe extern "C" fn sys_lstat(name: *const c_char, stat: *mut FileAttr) -> 
 	let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
 
 	match fs::read_lstat(name) {
-		Ok(attr) => unsafe {
-			*stat = attr;
-			0
-		},
+		Ok(attr) => unsafe { write_stat(stat, attr) },
 		Err(e) => -i32::from(e),
 	}
 }
@@ -247,17 +252,7 @@ pub unsafe extern "C" fn sys_lstat(name: *const c_char, stat: *mut FileAttr) -> 
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_fstat(fd: RawFd, stat: *mut FileAttr) -> i32 {
-	if stat.is_null() {
-		return -i32::from(Errno::Inval);
-	}
-
-	fd::fstat(fd).map_or_else(
-		|e| -i32::from(e),
-		|v| unsafe {
-			*stat = v;
-			0
-		},
-	)
+	fd::fstat(fd).map_or_else(|e| -i32::from(e), |attr| unsafe { write_stat(stat, attr) })
 }
 
 #[hermit_macro::system(errno)]
