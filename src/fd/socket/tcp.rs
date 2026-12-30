@@ -1,5 +1,6 @@
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::future;
 use core::sync::atomic::{AtomicU16, Ordering};
@@ -332,11 +333,25 @@ impl ObjectInterface for Socket {
 		let nic = guard.as_nic_mut().map_err(|_| Errno::Io)?;
 		let socket = nic.get_mut_socket::<tcp::Socket<'_>>(connection_handle);
 		socket.set_keep_alive(Some(self.keep_idle()));
-		let endpoint = Endpoint::Ip(socket.remote_endpoint().unwrap());
+		let endpoint = socket.remote_endpoint();
 		let nagle_enabled = socket.nagle_enabled();
 
 		// fill up queue for pending connections
-		let new_handle = nic.create_tcp_handle().unwrap();
+		let result = endpoint
+			.ok_or(Errno::Connaborted)
+			.and_then(|endpoint| Ok((endpoint, nic.create_tcp_handle()?)));
+		let (endpoint, new_handle) = match result {
+			Ok(result) => result,
+			Err(e) => {
+				// Drop the connection and use its socket to listen again.
+				let socket = nic.get_mut_socket::<tcp::Socket<'_>>(connection_handle);
+				socket.abort();
+				socket.listen(self.endpoint.port).map_err(|_| Errno::Io)?;
+				self.handle.insert(connection_handle);
+				return Err(e);
+			}
+		};
+		let endpoint = Endpoint::Ip(endpoint);
 		self.handle.insert(new_handle);
 		let socket = nic.get_mut_socket::<tcp::Socket<'_>>(new_handle);
 		socket.set_nagle_enabled(nagle_enabled);
@@ -391,11 +406,24 @@ impl ObjectInterface for Socket {
 
 		socket.listen(self.endpoint.port).map_err(|_| Errno::Io)?;
 
+		let mut handles = Vec::new();
+		for _ in 1..backlog.min(SOMAXCONN) {
+			match nic.create_tcp_handle() {
+				Ok(handle) => handles.push(handle),
+				Err(e) => {
+					for handle in handles {
+						nic.close_tcp_handle(handle);
+					}
+					nic.get_mut_socket::<tcp::Socket<'_>>(*self.handle.first().unwrap())
+						.close();
+					return Err(e);
+				}
+			}
+		}
+
 		self.is_listen = true;
 
-		for _ in 1..backlog.min(SOMAXCONN) {
-			let handle = nic.create_tcp_handle().unwrap();
-
+		for handle in handles {
 			let s = nic.get_mut_socket::<tcp::Socket<'_>>(handle);
 			s.set_nagle_enabled(nagle_enabled);
 			s.listen(self.endpoint.port).map_err(|_| Errno::Io)?;

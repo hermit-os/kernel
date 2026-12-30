@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-#[cfg(any(feature = "dns", feature = "tcp"))]
+#[cfg(any(feature = "dns", feature = "tcp", feature = "udp"))]
 use alloc::vec::Vec;
 use core::future;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
@@ -28,10 +28,8 @@ use crate::arch::kernel::systemtime;
 #[cfg(feature = "tcp")]
 use crate::config::DEFAULT_TCP_BUFFER_SIZE;
 use crate::drivers::net::{NetworkDevice, NetworkDriver};
-#[cfg(feature = "dns")]
 use crate::errno::Errno;
 use crate::executor::{WakerRegistration, spawn};
-#[cfg(feature = "dns")]
 use crate::io;
 use crate::scheduler::timer_interrupts::{Source, create_timer};
 
@@ -432,13 +430,29 @@ fn tcp_buffer_size() -> usize {
 	*SIZE
 }
 
+/// Allocates a socket buffer. The application decides how many sockets exist,
+/// so running out of memory must not abort the kernel.
+#[cfg(any(feature = "tcp", feature = "udp"))]
+fn socket_buffer(size: usize) -> io::Result<Vec<u8>> {
+	/// Memory that remains for allocations that cannot fail.
+	const HEADROOM: usize = 1 << 20;
+
+	let buffer = Box::<[u8]>::try_new_zeroed_slice(size).map_err(|_| Errno::Nomem)?;
+	let headroom = Box::<[u8]>::try_new_uninit_slice(HEADROOM).map_err(|_| Errno::Nomem)?;
+	// The compiler would remove the unused allocation.
+	drop(core::hint::black_box(headroom));
+	Ok(unsafe { buffer.assume_init() }.into_vec())
+}
+
 impl<'a> NetworkInterface<'a> {
 	#[cfg(feature = "udp")]
-	pub(crate) fn create_udp_handle(&mut self) -> Result<Handle, ()> {
-		let udp_rx_buffer =
-			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 64], vec![0; 0x10000]);
+	pub(crate) fn create_udp_handle(&mut self) -> io::Result<Handle> {
+		let udp_rx_buffer = udp::PacketBuffer::new(
+			vec![udp::PacketMetadata::EMPTY; 64],
+			socket_buffer(0x10000)?,
+		);
 		let udp_tx_buffer =
-			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 0x10000]);
+			udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], socket_buffer(0x10000)?);
 		let udp_socket = udp::Socket::new(udp_rx_buffer, udp_tx_buffer);
 		let udp_handle = self.sockets.add(udp_socket);
 
@@ -446,13 +460,13 @@ impl<'a> NetworkInterface<'a> {
 	}
 
 	#[cfg(feature = "tcp")]
-	pub(crate) fn create_tcp_handle(&mut self) -> Result<Handle, ()> {
+	pub(crate) fn create_tcp_handle(&mut self) -> io::Result<Handle> {
 		let buf_size = usize::max(
 			tcp_buffer_size(),
 			4 * self.device.capabilities().max_transmission_unit,
 		);
-		let tcp_rx_buffer = tcp::SocketBuffer::new(vec![0; buf_size]);
-		let tcp_tx_buffer = tcp::SocketBuffer::new(vec![0; buf_size]);
+		let tcp_rx_buffer = tcp::SocketBuffer::new(socket_buffer(buf_size)?);
+		let tcp_tx_buffer = tcp::SocketBuffer::new(socket_buffer(buf_size)?);
 		let mut tcp_socket = tcp::Socket::new(tcp_rx_buffer, tcp_tx_buffer);
 		tcp_socket.set_nagle_enabled(true);
 		let tcp_handle = self.sockets.add(tcp_socket);
