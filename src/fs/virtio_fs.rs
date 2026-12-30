@@ -805,16 +805,19 @@ impl VirtioFsFileHandleInner {
 				}
 
 				let rsp_offset = rsp.headers.op_header.offset;
-				self.offset = rsp.headers.op_header.offset.try_into().unwrap();
+				let rsp_offset = isize::try_from(rsp_offset).map_err(|_| Errno::Overflow)?;
+				self.offset = rsp_offset.try_into().map_err(|_| Errno::Inval)?;
 
-				Ok(rsp_offset.try_into().unwrap())
+				Ok(rsp_offset)
 			}
 			SeekWhence::Set => {
 				self.offset = offset.try_into().map_err(|_e| Errno::Inval)?;
 				Ok(self.offset as isize)
 			}
 			SeekWhence::Cur => {
-				self.offset = (self.offset as isize + offset)
+				self.offset = (self.offset as isize)
+					.checked_add(offset)
+					.ok_or(Errno::Overflow)?
 					.try_into()
 					.map_err(|_e| Errno::Inval)?;
 				Ok(self.offset as isize)
@@ -997,7 +1000,7 @@ impl ObjectInterface for VirtioFsFileHandle {
 
 	async fn truncate(&self, size: usize) -> io::Result<()> {
 		let attr = FileAttr {
-			st_size: size.try_into().unwrap(),
+			st_size: size.try_into().map_err(|_| Errno::Fbig)?,
 			..FileAttr::default()
 		};
 
