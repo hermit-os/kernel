@@ -130,13 +130,20 @@ impl DescriptorRing {
 			return Err(VirtqError::BufferNotSpecified);
 		};
 
-		let mut ctrl = self.push_without_making_available(&first_tkn)?;
+		let ctrl = self.push_without_making_available(&first_tkn)?;
 		let first_ctrl_settings = (ctrl.start, ctrl.buff_id, ctrl.first_flags);
 		let first_buffer = first_tkn;
 
 		// Push the remaining tokens (if any)
+		let mut result = Ok(());
 		for tkn in tkn_iterator {
-			ctrl.make_avail(tkn);
+			match self.push_without_making_available(&tkn) {
+				Ok(mut ctrl) => ctrl.make_avail(tkn),
+				Err(err) => {
+					result = Err(err);
+					break;
+				}
+			}
 		}
 
 		// Manually make the first buffer available lastly
@@ -149,7 +156,7 @@ impl DescriptorRing {
 			first_ctrl_settings.2,
 		);
 
-		Ok(self.write_index)
+		result.map(|()| self.write_index)
 	}
 
 	fn push(&mut self, tkn: TransferToken<pvirtq::Desc>) -> Result<EventSuppressDesc, VirtqError> {
