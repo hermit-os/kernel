@@ -200,7 +200,8 @@ static BLOCKED_TASKS: InterruptTicketMutex<BTreeMap<TaskId, TaskHandle>> =
 	InterruptTicketMutex::new(BTreeMap::new());
 
 fn block_current_task(timeout: Option<u64>) {
-	let wakeup_time = timeout.map(|t| arch::kernel::processor::get_timer_ticks() + t * 1000);
+	let wakeup_time = timeout
+		.map(|t| arch::kernel::processor::get_timer_ticks().saturating_add(t.saturating_mul(1000)));
 	let core_scheduler = core_scheduler();
 	let handle = core_scheduler.get_current_task_handle();
 	let tid = core_scheduler.get_current_task_id();
