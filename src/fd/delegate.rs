@@ -187,7 +187,9 @@ impl ObjectInterface for Fd {
 			#[allow(dead_code)]
 			async fn getpeername(&self) -> io::Result<Option<Endpoint>>;
 			#[cfg(any(feature = "net", feature = "virtio-vsock"))]
-			async fn recvfrom(&self, buf: &mut [u8]) -> io::Result<(usize, Endpoint)>;
+			async fn recvfrom(&self, buf: &mut [u8], peek: bool) -> io::Result<(usize, Endpoint)>;
+			#[cfg(any(feature = "net", feature = "virtio-vsock"))]
+			async fn peek(&self, buf: &mut [u8]) -> io::Result<usize>;
 			#[cfg(any(feature = "net", feature = "virtio-vsock"))]
 			async fn sendto(&self, buf: &[u8], _endpoint: Endpoint) -> io::Result<usize>;
 			#[cfg(any(feature = "net", feature = "virtio-vsock"))]

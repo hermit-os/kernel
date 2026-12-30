@@ -145,10 +145,12 @@ impl Socket {
 	}
 
 	/// Receives a datagram and truncates it to the size of `buf`.
+	/// The datagram stays in the queue if `peek` is set.
 	fn poll_recv(
 		&self,
 		cx: &mut Context<'_>,
 		buf: &mut [u8],
+		peek: bool,
 	) -> Poll<io::Result<(usize, IpEndpoint)>> {
 		self.with(|socket| {
 			if !socket.is_open() {
@@ -163,12 +165,17 @@ impl Socket {
 				return Poll::Pending;
 			}
 
-			let Ok((data, meta)) = socket.recv() else {
+			let result = if peek {
+				socket.peek().map(|(data, meta)| (data, meta.endpoint))
+			} else {
+				socket.recv().map(|(data, meta)| (data, meta.endpoint))
+			};
+			let Ok((data, endpoint)) = result else {
 				return Poll::Ready(Err(Errno::Io));
 			};
 			let len = data.len().min(buf.len());
 			buf[..len].copy_from_slice(&data[..len]);
-			Poll::Ready(Ok((len, meta.endpoint)))
+			Poll::Ready(Ok((len, endpoint)))
 		})
 	}
 }
@@ -257,14 +264,20 @@ impl ObjectInterface for Socket {
 		self.write_with_meta(buf, &meta).await
 	}
 
-	async fn recvfrom(&self, buf: &mut [u8]) -> io::Result<(usize, Endpoint)> {
-		future::poll_fn(|cx| self.poll_recv(cx, buf))
+	async fn recvfrom(&self, buf: &mut [u8], peek: bool) -> io::Result<(usize, Endpoint)> {
+		future::poll_fn(|cx| self.poll_recv(cx, buf, peek))
 			.await
 			.map(|(len, endpoint)| (len, Endpoint::Ip(endpoint)))
 	}
 
 	async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-		future::poll_fn(|cx| self.poll_recv(cx, buf))
+		future::poll_fn(|cx| self.poll_recv(cx, buf, false))
+			.await
+			.map(|(len, _)| len)
+	}
+
+	async fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+		future::poll_fn(|cx| self.poll_recv(cx, buf, true))
 			.await
 			.map(|(len, _)| len)
 	}

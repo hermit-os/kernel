@@ -1089,9 +1089,31 @@ pub extern "C" fn sys_shutdown_socket(fd: RawFd, how: i32) -> i32 {
 	shutdown(fd, how)
 }
 
+unsafe fn peek(fd: RawFd, buf: *mut u8, len: usize) -> crate::io::Result<usize> {
+	let obj = get_object(fd)?;
+	if len == 0 {
+		return Ok(0);
+	}
+	if buf.is_null() {
+		return Err(Errno::Fault);
+	}
+
+	let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
+	let slice = init_buf::init_buf(slice);
+	block_on(async { obj.read().await.peek(slice).await }, None)
+}
+
+/// Receives data from a socket. The only supported flag is `MSG_PEEK`.
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_recv(fd: RawFd, buf: *mut u8, len: usize, flags: i32) -> isize {
+	if flags == MSG_PEEK {
+		return unsafe { peek(fd, buf, len) }.map_or_else(
+			|e| isize::try_from(-i32::from(e)).unwrap(),
+			|v| v.try_into().unwrap(),
+		);
+	}
+
 	if flags == 0 {
 		let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
 		let slice = init_buf::init_buf(slice);
@@ -1167,23 +1189,30 @@ pub unsafe extern "C" fn sys_sendto(
 	)
 }
 
+/// Receives a datagram and its sender. The only supported flag is `MSG_PEEK`.
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_recvfrom(
 	fd: RawFd,
 	buf: *mut u8,
 	len: usize,
-	_flags: i32,
+	flags: i32,
 	addr: *mut sockaddr,
 	addrlen: *mut socklen_t,
 ) -> isize {
 	let slice = unsafe { slice::from_raw_parts_mut(buf.cast::<MaybeUninit<u8>>(), len) };
 	let slice = init_buf::init_buf(slice);
 	let obj = get_object(fd);
+
+	if flags & !MSG_PEEK != 0 {
+		return isize::try_from(-i32::from(Errno::Inval)).unwrap();
+	}
+	let peek = flags & MSG_PEEK != 0;
+
 	obj.map_or_else(
 		|e| isize::try_from(-i32::from(e)).unwrap(),
 		|v| {
-			block_on(async { v.read().await.recvfrom(slice).await }, None).map_or_else(
+			block_on(async { v.read().await.recvfrom(slice, peek).await }, None).map_or_else(
 				|e| isize::try_from(-i32::from(e)).unwrap(),
 				|(len, endpoint)| {
 					if !addr.is_null() && !addrlen.is_null() {
