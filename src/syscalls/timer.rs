@@ -14,8 +14,9 @@ pub(crate) const TIMER_ABSTIME: i32 = 4;
 
 /// Finds the resolution (or precision) of a clock.
 ///
-/// This function gets the clock resolution of the clock with `clock_id` and stores it in parameter `res`.
-/// Returns `0` on success, `-EINVAL` otherwise.
+/// This function gets the clock resolution of the clock with `clock_id` and stores it in parameter `res`,
+/// unless `res` is null.
+/// Returns `0` on success, `-EFAULT` if the pointer is misaligned, `-EINVAL` otherwise.
 ///
 /// Supported clocks:
 /// - `CLOCK_REALTIME`
@@ -25,16 +26,16 @@ pub(crate) const TIMER_ABSTIME: i32 = 4;
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_clock_getres(clock_id: clockid_t, res: *mut timespec) -> i32 {
-	assert!(
-		!res.is_null(),
-		"sys_clock_getres called with a zero res parameter"
-	);
-	let result = unsafe { &mut *res };
+	if !res.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
 
 	match clock_id {
 		CLOCK_REALTIME | CLOCK_PROCESS_CPUTIME_ID | CLOCK_THREAD_CPUTIME_ID | CLOCK_MONOTONIC => {
-			// All clocks in Hermit have 1 microsecond resolution.
-			*result = timespec::from_usec(1);
+			if let Some(result) = unsafe { res.as_mut() } {
+				// All clocks in Hermit have 1 microsecond resolution.
+				*result = timespec::from_usec(1);
+			}
 			0
 		}
 		_ => {
@@ -47,7 +48,7 @@ pub unsafe extern "C" fn sys_clock_getres(clock_id: clockid_t, res: *mut timespe
 /// Get the current time of a clock.
 ///
 /// Get the current time of the clock with `clock_id` and stores result in parameter `res`.
-/// Returns `0` on success, `-EINVAL` otherwise.
+/// Returns `0` on success, `-EFAULT` if the pointer is null or misaligned, `-EINVAL` otherwise.
 ///
 /// Supported clocks:
 /// - `CLOCK_REALTIME`
@@ -55,10 +56,9 @@ pub unsafe extern "C" fn sys_clock_getres(clock_id: clockid_t, res: *mut timespe
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_clock_gettime(clock_id: clockid_t, tp: *mut timespec) -> i32 {
-	assert!(
-		!tp.is_null(),
-		"sys_clock_gettime called with a zero tp parameter"
-	);
+	if tp.is_null() || !tp.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
 	let result = unsafe { &mut *tp };
 
 	match clock_id {
@@ -94,10 +94,9 @@ pub unsafe extern "C" fn sys_clock_nanosleep(
 	rqtp: *const timespec,
 	_rmtp: *mut timespec,
 ) -> i32 {
-	assert!(
-		!rqtp.is_null(),
-		"sys_clock_nanosleep called with a zero rqtp parameter"
-	);
+	if rqtp.is_null() || !rqtp.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
 	let requested_time = unsafe { &*rqtp };
 	let Some(microseconds) = requested_time.to_sleep_usec() else {
 		debug!("sys_clock_nanosleep called with an invalid requested time, returning -EINVAL");
@@ -142,6 +141,10 @@ pub unsafe extern "C" fn sys_clock_settime(_clock_id: clockid_t, _tp: *const tim
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_gettimeofday(tp: *mut timeval, tz: usize) -> i32 {
+	if !tp.is_aligned() {
+		return -i32::from(Errno::Fault);
+	}
+
 	if let Some(result) = unsafe { tp.as_mut() } {
 		// Return the current time based on the wallclock time when we were booted up
 		// plus the current timer ticks.
