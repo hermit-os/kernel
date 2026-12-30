@@ -7,7 +7,7 @@ use crate::arch::kernel::processor::{get_frequency, get_timestamp};
 use crate::config::USER_STACK_SIZE;
 use crate::errno::Errno;
 use crate::scheduler::PerCoreSchedulerExt;
-use crate::scheduler::task::{Priority, TaskHandle, TaskId};
+use crate::scheduler::task::{NO_PRIORITIES, Priority, TaskHandle, TaskId};
 use crate::time::timespec;
 use crate::{arch, scheduler};
 
@@ -243,26 +243,37 @@ pub extern "C" fn sys_get_priority() -> u8 {
 	core_scheduler().get_current_task_prio().into()
 }
 
-/// Set priority of the thread with the identifier `id`
+/// Priority 0 is reserved for the idle task.
+fn is_valid_priority(prio: u8) -> bool {
+	(1..NO_PRIORITIES).contains(&usize::from(prio))
+}
+
+/// Set priority of the thread with the identifier `id`.
+/// An invalid `id` or `prio` is ignored.
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_set_priority(id: Tid, prio: u8) {
-	if prio > 0 {
-		core_scheduler()
-			.set_priority(TaskId::from(id), Priority::from(prio))
-			.expect("Unable to set priority");
-	} else {
-		panic!("Invalid priority {prio}");
+	if !is_valid_priority(prio) {
+		warn!("Invalid priority {prio}");
+		return;
+	}
+
+	if core_scheduler()
+		.set_priority(TaskId::from(id), Priority::from(prio))
+		.is_err()
+	{
+		warn!("Unable to set the priority of task {id}");
 	}
 }
 
-/// Set priority of the current thread
+/// Set priority of the current thread. An invalid `prio` is ignored.
 #[hermit_macro::system]
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_set_current_task_priority(prio: u8) {
-	if prio > 0 {
-		core_scheduler().set_current_task_priority(Priority::from(prio));
-	} else {
-		panic!("Invalid priority {prio}");
+	if !is_valid_priority(prio) {
+		warn!("Invalid priority {prio}");
+		return;
 	}
+
+	core_scheduler().set_current_task_priority(Priority::from(prio));
 }

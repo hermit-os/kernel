@@ -129,6 +129,7 @@ impl TaskHandle {
 		self.id
 	}
 
+	#[cfg(feature = "newlib")]
 	pub fn get_priority(&self) -> Priority {
 		self.priority
 	}
@@ -319,10 +320,17 @@ impl PriorityTaskQueue {
 
 	/// Change priority of specific task
 	pub fn set_priority(&mut self, handle: TaskHandle, prio: Priority) -> Result<(), ()> {
-		let old_priority = handle.get_priority().into() as usize;
-		let index = self.queues[old_priority]
+		// The priority of the handle is outdated if it was changed before.
+		let (old_priority, index) = self
+			.queues
 			.iter()
-			.position(|current_task| current_task.borrow().id == handle.id)
+			.enumerate()
+			.find_map(|(priority, queue)| {
+				let index = queue
+					.iter()
+					.position(|current_task| current_task.borrow().id == handle.id)?;
+				Some((priority, index))
+			})
 			.ok_or(())?;
 
 		let task = self.remove_from_queue(index, old_priority).ok_or(())?;
@@ -575,6 +583,17 @@ impl BlockedTaskQueue {
 		Self::mark_ready(&task_ref);
 
 		Some(task_ref)
+	}
+
+	/// Changes the priority of a blocked task.
+	pub fn set_priority(&mut self, handle: TaskHandle, prio: Priority) -> Result<(), ()> {
+		let node = self
+			.list
+			.iter()
+			.find(|node| node.task.borrow().id == handle.id)
+			.ok_or(())?;
+		node.task.borrow_mut().prio = prio;
+		Ok(())
 	}
 
 	/// Wakes up all tasks whose wakeup time has elapsed.

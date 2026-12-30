@@ -683,7 +683,7 @@ impl PerCoreScheduler {
 			} else {
 				self.ready_queue
 					.set_priority(task, prio)
-					.expect("Do not find valid task in ready queue");
+					.or_else(|()| self.blocked_tasks.set_priority(task, prio))?;
 			}
 
 			Ok(())
