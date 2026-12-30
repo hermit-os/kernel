@@ -1,18 +1,17 @@
 //! Architecture dependent interface to initialize a task
 
+use core::alloc::AllocError;
 use core::arch::naked_asm;
 use core::sync::atomic::Ordering;
 
 use aarch64_cpu::asm::barrier::{SY, isb};
 use aarch64_cpu::registers::*;
-use align_address::Align;
 use memory_addresses::VirtAddr;
 
 use crate::arch::kernel::core_local::core_scheduler;
 use crate::arch::kernel::{CURRENT_STACK, CURRENT_STACK_ADDRESS};
-use crate::arch::mm::paging::{BasePageSize, PageSize};
 use crate::config::{DEFAULT_STACK_SIZE, KERNEL_STACK_SIZE};
-use crate::mm::stack_alloc::{StackAllocation, allocate_stack};
+use crate::mm::stack_alloc::{StackAllocation, try_allocate_stack};
 use crate::scheduler::PerCoreSchedulerExt;
 use crate::scheduler::task::{Task, TaskFrame};
 
@@ -99,20 +98,11 @@ pub struct TaskStacks {
 }
 
 impl TaskStacks {
-	pub fn new(size: usize) -> Self {
-		let user_stack_size = if size < KERNEL_STACK_SIZE {
-			KERNEL_STACK_SIZE
-		} else {
-			size.align_up(BasePageSize::SIZE as usize)
-		};
-
-		let kernel_stack = allocate_stack(DEFAULT_STACK_SIZE);
-		let user_stack = allocate_stack(user_stack_size);
-
-		TaskStacks {
-			kernel_stack,
-			user_stack: Some(user_stack),
-		}
+	pub fn new(size: usize) -> Result<Self, AllocError> {
+		Ok(TaskStacks {
+			kernel_stack: try_allocate_stack(DEFAULT_STACK_SIZE)?,
+			user_stack: Some(try_allocate_stack(size.max(KERNEL_STACK_SIZE))?),
+		})
 	}
 
 	pub fn from_boot_stacks() -> TaskStacks {

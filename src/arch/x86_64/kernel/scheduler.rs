@@ -1,9 +1,8 @@
 //! Architecture dependent interface to initialize a task
 
+use core::alloc::AllocError;
 use core::arch::naked_asm;
 use core::mem::MaybeUninit;
-
-use align_address::Align;
 
 use super::interrupts::{IDT, IST_SIZE};
 use crate::arch::kernel::core_local::*;
@@ -11,7 +10,7 @@ use crate::arch::kernel::interrupts::IST_ENTRIES;
 use crate::arch::kernel::{apic, interrupts};
 use crate::arch::mm::paging::{BasePageSize, PageSize};
 use crate::config::*;
-use crate::mm::stack_alloc::{StackAllocation, allocate_stack};
+use crate::mm::stack_alloc::{StackAllocation, try_allocate_stack};
 use crate::scheduler::task::{Task, TaskFrame};
 use crate::scheduler::{PerCoreSchedulerExt, timer_interrupts};
 
@@ -65,36 +64,22 @@ pub struct TaskStacks {
 }
 
 impl TaskStacks {
-	pub fn new(size: usize) -> TaskStacks {
-		let user_stack_size = if size < KERNEL_STACK_SIZE {
-			KERNEL_STACK_SIZE
-		} else {
-			size.align_up(BasePageSize::SIZE as usize)
-		};
+	pub fn new(size: usize) -> Result<TaskStacks, AllocError> {
+		const PAGE_SIZE: usize = BasePageSize::SIZE as usize;
 
 		// map IST1 into the address space
-		let mut ist_stacks = [const { MaybeUninit::<StackAllocation>::uninit() }; IST_ENTRIES];
-		#[allow(clippy::needless_range_loop)]
-		for i in 0..IST_ENTRIES {
-			let size = if i == 0 {
-				IST_SIZE
-			} else {
-				BasePageSize::SIZE as usize
-			};
+		let ist_stacks: [StackAllocation; IST_ENTRIES] = [
+			try_allocate_stack(IST_SIZE)?,
+			try_allocate_stack(PAGE_SIZE)?,
+			try_allocate_stack(PAGE_SIZE)?,
+			try_allocate_stack(PAGE_SIZE)?,
+		];
 
-			let stack = allocate_stack(size);
-			ist_stacks[i] = MaybeUninit::new(stack);
-		}
-		let ist_stacks: MaybeUninit<[StackAllocation; 4]> = ist_stacks.into();
-
-		let kernel_stack = allocate_stack(DEFAULT_STACK_SIZE);
-		let user_stack = allocate_stack(user_stack_size);
-
-		TaskStacks {
-			ist_stacks: unsafe { ist_stacks.assume_init() },
-			kernel_stack,
-			user_stack: Some(user_stack),
-		}
+		Ok(TaskStacks {
+			ist_stacks,
+			kernel_stack: try_allocate_stack(DEFAULT_STACK_SIZE)?,
+			user_stack: Some(try_allocate_stack(size.max(KERNEL_STACK_SIZE))?),
+		})
 	}
 
 	pub fn from_boot_stacks() -> TaskStacks {
