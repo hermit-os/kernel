@@ -542,7 +542,7 @@ pub unsafe extern "C" fn sys_getaddrbyname(
 		return -i32::from(Errno::Inval);
 	}
 
-	if inaddr.is_null() {
+	if name.is_null() || inaddr.is_null() {
 		return -i32::from(Errno::Inval);
 	}
 
@@ -571,8 +571,13 @@ pub unsafe extern "C" fn sys_getaddrbyname(
 			let slice = unsafe { slice::from_raw_parts_mut(inaddr, len) };
 
 			match addr {
-				IpAddress::Ipv4(ipv4_addr) => slice.copy_from_slice(&ipv4_addr.octets()),
-				IpAddress::Ipv6(ipv6_addr) => slice.copy_from_slice(&ipv6_addr.octets()),
+				IpAddress::Ipv4(ipv4_addr) if len == size_of::<in_addr>() => {
+					slice.copy_from_slice(&ipv4_addr.octets());
+				}
+				IpAddress::Ipv6(ipv6_addr) if len == size_of::<in6_addr>() => {
+					slice.copy_from_slice(&ipv6_addr.octets());
+				}
+				_ => return -i32::from(Errno::Noent),
 			}
 
 			0
