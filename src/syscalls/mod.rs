@@ -930,10 +930,21 @@ pub extern "C" fn sys_isatty(fd: RawFd) -> i32 {
 	}
 }
 
+/// Maximum number of entries accepted by [`sys_poll`].
+const OPEN_MAX: usize = 1 << 20;
+
 #[hermit_macro::system(errno)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sys_poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32 {
-	let slice = unsafe { slice::from_raw_parts_mut(fds, nfds) };
+	let slice = if nfds == 0 {
+		&mut []
+	} else if nfds > OPEN_MAX {
+		return -i32::from(Errno::Inval);
+	} else if fds.is_null() || !fds.is_aligned() {
+		return -i32::from(Errno::Fault);
+	} else {
+		unsafe { slice::from_raw_parts_mut(fds, nfds) }
+	};
 	let timeout = if timeout >= 0 {
 		Some(core::time::Duration::from_millis(
 			timeout.try_into().unwrap(),
