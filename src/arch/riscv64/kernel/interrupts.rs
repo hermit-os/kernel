@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use ahash::RandomState;
 use bit_field::BitField;
 use hashbrown::HashMap;
-use hermit_sync::{InterruptTicketMutex, OnceCell, SpinMutex};
+use hermit_sync::{InterruptTicketMutex, OnceCell, SpinMutex, without_interrupts};
 #[cfg(not(feature = "idle-poll"))]
 use riscv::asm::wfi;
 use riscv::interrupt::{Exception, Interrupt, Trap};
@@ -208,25 +208,29 @@ pub(crate) fn disable() {
 
 /// Currently not needed because we use the trapframe crate
 pub(crate) fn install_handlers(handlers: InterruptHandlerMap) {
-	for irq_number in handlers.keys() {
-		let mut plic_guard = PLIC.lock();
-		let plic_ptr = plic_guard.as_mut().unwrap().as_mut_ptr();
-		let context = *PLIC_CONTEXT.get().unwrap();
-		let source = NonZeroU16::new(u16::from(*irq_number)).unwrap();
+	// Enabling an interrupt may deliver it at once, but its handler needs `PLIC` and
+	// `INTERRUPT_HANDLERS`.
+	without_interrupts(|| {
+		for irq_number in handlers.keys() {
+			let mut plic_guard = PLIC.lock();
+			let plic_ptr = plic_guard.as_mut().unwrap().as_mut_ptr();
+			let context = *PLIC_CONTEXT.get().unwrap();
+			let source = NonZeroU16::new(u16::from(*irq_number)).unwrap();
 
-		// Enable irq for context. QEMU does not deliver an already pending
-		// interrupt on enabling, but on the following priority write.
-		plic_ptr.set_enable_bit(context, source, true);
-		// Set priority to 7 (highest on FU740)
-		plic_ptr.interrupt_priority(source).write(1);
-		// Set Threshold to 0 (lowest)
-		plic_ptr
-			.context_based_register(context)
-			.priority_threshold()
-			.write(0);
-	}
+			// Enable irq for context. QEMU does not deliver an already pending
+			// interrupt on enabling, but on the following priority write.
+			plic_ptr.set_enable_bit(context, source, true);
+			// Set priority to 7 (highest on FU740)
+			plic_ptr.interrupt_priority(source).write(1);
+			// Set Threshold to 0 (lowest)
+			plic_ptr
+				.context_based_register(context)
+				.priority_threshold()
+				.write(0);
+		}
 
-	INTERRUPT_HANDLERS.set(handlers).unwrap();
+		INTERRUPT_HANDLERS.set(handlers).unwrap();
+	});
 }
 
 // Derived from rCore: https://github.com/rcore-os/rCore

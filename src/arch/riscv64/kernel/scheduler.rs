@@ -1,6 +1,7 @@
 use align_address::Align;
 
 use crate::arch::kernel::core_local::core_scheduler;
+use crate::arch::kernel::interrupts;
 use crate::arch::mm::paging::{BasePageSize, PageSize};
 use crate::config::{DEFAULT_STACK_SIZE, KERNEL_STACK_SIZE};
 use crate::mm::stack_alloc::{StackAllocation, allocate_stack};
@@ -128,6 +129,9 @@ impl Clone for TaskStacks {
 }
 
 extern "C" fn task_entry(func: extern "C" fn(usize), arg: usize) -> ! {
+	// The scheduler switches tasks with disabled interrupts.
+	interrupts::enable();
+
 	// Call the actual entry point of the task.
 	func(arg);
 
