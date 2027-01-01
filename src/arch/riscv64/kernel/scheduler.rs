@@ -75,7 +75,14 @@ pub struct State {
 	t5: usize,
 	/// x31: Temporary register
 	t6: usize,
+	/// 16-byte stack alignment padding for switch_to_task
+	_padding: usize,
 }
+
+const _: () = {
+	assert!(size_of::<State>() == 32 * 8);
+	assert!(size_of::<State>().is_multiple_of(16));
+};
 
 pub struct TaskStacks {
 	kernel_stack: StackAllocation,
@@ -167,7 +174,7 @@ impl TaskFrame for Task {
 			self.user_stack_pointer = self.stacks.get_user_stack().unwrap().top_of_stack();
 
 			(*state).sp = self.last_stack_pointer.as_usize();
-			(*state).a2 = self.user_stack_pointer.as_usize() - size_of::<u64>();
+			(*state).a2 = self.user_stack_pointer.as_usize();
 			// trace!("state: {:#X?}", *state);
 		}
 	}

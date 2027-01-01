@@ -9,7 +9,7 @@ switch_to_task:
 	// a0 = old_stack => the address to store the old rsp
 	// a1 = new_stack => stack pointer of the new task
 	
-	addi sp, sp, -(31*8)
+	addi sp, sp, -(32*8)
 	sd x31, (8*30)(sp)
 	sd x30, (8*29)(sp)
 	sd x29, (8*28)(sp)
@@ -156,6 +156,6 @@ switch_to_task:
 	ld x30, (8*29)(sp)
 	ld x31, (8*30)(sp)
 
-	addi sp, sp, (31*8)
+	addi sp, sp, (32*8)
 
 	ret
