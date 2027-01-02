@@ -54,6 +54,11 @@ pub(crate) fn enable_and_wait() {
 	if processor::supports_mwait() {
 		use core::ptr;
 
+		#[cfg(feature = "smp")]
+		if !scheduler::sleep_state::try_sleep() {
+			return;
+		}
+
 		let addr = ptr::from_ref(core_scheduler().get_priority_bitmap()).cast::<u8>();
 
 		unsafe {
@@ -66,7 +71,7 @@ pub(crate) fn enable_and_wait() {
 				in("rax") addr,
 				in("rcx") 0,
 				in("rdx") 0,
-				options(readonly, nostack, preserves_flags)
+				options(nostack, preserves_flags)
 			);
 
 			// The maximum waiting time is an implicit 64-bit timestamp-counter value
@@ -78,7 +83,7 @@ pub(crate) fn enable_and_wait() {
 				"sti; mwait",
 				in("rax") 0x2,
 				in("rcx") 0 /* break on interrupt flag */,
-				options(readonly, nostack, preserves_flags)
+				options(nostack, preserves_flags)
 			);
 		}
 	} else {
